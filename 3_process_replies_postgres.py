@@ -5,21 +5,54 @@ import email
 import email.utils
 from email.header import decode_header
 import datetime
+import json
 import psycopg2
 from psycopg2.extras import RealDictCursor
 from google import genai
-import json
 
 
 def log(msg, level="INFO"):
     timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     print(f"[{timestamp}] [{level}] {msg}")
 
+
+def to_utc_datetime(value, fallback=None):
+    """Normalize a datetime object, ISO string, or fallback into a timezone-aware UTC datetime."""
+    if fallback is None:
+        fallback = datetime.datetime.now(datetime.timezone.utc)
+
+    if isinstance(value, datetime.datetime):
+        dt = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            dt = datetime.datetime.fromisoformat(value.strip())
+        except ValueError:
+            return fallback
+    else:
+        return fallback
+
+    if dt.tzinfo is None or dt.tzinfo.utcoffset(dt) is None:
+        return dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.astimezone(datetime.timezone.utc)
+
+
+def parse_email_timestamp_utc(msg):
+    """Parse the email Date header into a timezone-aware UTC datetime."""
+    raw_date = msg.get("Date")
+    if raw_date:
+        parsed_tuple = email.utils.parsedate_tz(raw_date)
+        if parsed_tuple is not None:
+            epoch_ts = email.utils.mktime_tz(parsed_tuple)
+            return datetime.datetime.fromtimestamp(epoch_ts, tz=datetime.timezone.utc)
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
 def get_db_connection():
     return psycopg2.connect(
         os.getenv("DATABASE_URL"),
         cursor_factory=RealDictCursor
     )
+
 
 def ensure_audit_log_table(conn):
     with conn.cursor() as cursor:
@@ -36,26 +69,57 @@ def ensure_audit_log_table(conn):
         """)
         conn.commit()
 
-def write_control_log(conn, po_number, action_type, actor_email, notes, timestamp=None):
+
+def is_already_processed(cursor, po_label, actor_email, email_ts_utc, message_id=""):
+    """
+    Prevent duplicate processing of the same email/thread message across runs.
+    Checks matching Message-ID in system_notes or matching PO + actor + timestamp.
+    """
+    if message_id:
+        cursor.execute("""
+            SELECT 1 FROM workflow_control_log
+            WHERE po_number = %s
+              AND system_notes LIKE %s
+            LIMIT 1;
+        """, (po_label, f"%[msg_id:{message_id}]%"))
+        if cursor.fetchone():
+            return True
+
+    cursor.execute("""
+        SELECT 1 FROM workflow_control_log
+        WHERE po_number = %s
+          AND LOWER(COALESCE(actor_email, '')) = LOWER(%s)
+          AND ABS(EXTRACT(EPOCH FROM (timestamp - %s))) < 5
+        LIMIT 1;
+    """, (po_label, actor_email or "", email_ts_utc))
+    return cursor.fetchone() is not None
+
+
+def write_control_log(conn, po_number, action_type, actor_email, notes, timestamp=None, message_id=""):
     try:
+        ts_utc = to_utc_datetime(timestamp)
+        tag = f" [msg_id:{message_id}]" if message_id and f"[msg_id:{message_id}]" not in (notes or "") else ""
+        full_notes = f"{notes or ''}{tag}".strip()
         with conn.cursor() as cursor:
             cursor.execute("""
                 INSERT INTO workflow_control_log (po_number, action_type, actor_email, system_notes, timestamp)
                 VALUES (%s, %s, %s, %s, %s);
-            """, (po_number, action_type, actor_email, notes, timestamp or datetime.datetime.now()))
+            """, (po_number, action_type, actor_email, full_notes, ts_utc))
             conn.commit()
         log(f"Control log recorded in DB for PO '{po_number}'.")
     except Exception as e:
         log(f"Failed to write control log: {e}", "WARNING")
+
 
 def extract_po_id(subject, body):
     text_to_search = f"{subject or ''} {body or ''}"
     match = re.search(r"PO-ID:\s*(\d+)", text_to_search, re.IGNORECASE)
     return int(match.group(1)) if match else None
 
+
 def get_matrix_rule_for_po(cursor, expense_type, is_budgeted, estimated_cost):
     """
-    Dynamically queries the approval_matrix table for the given PO parameters 
+    Dynamically queries the approval_matrix table for the given PO parameters
     to retrieve min_responses_required and response_time_limit_days.
     """
     if expense_type == 'Emergency':
@@ -70,34 +134,35 @@ def get_matrix_rule_for_po(cursor, expense_type, is_budgeted, estimated_cost):
         cat_filter = '%Operational%'
 
     cursor.execute("""
-        SELECT * FROM approval_matrix 
-        WHERE matrix_category ILIKE %s 
-          AND min_value <= %s 
+        SELECT * FROM approval_matrix
+        WHERE matrix_category ILIKE %s
+          AND min_value <= %s
           AND (max_value >= %s OR max_value IS NULL)
-        ORDER BY min_value DESC 
+        ORDER BY min_value DESC
         LIMIT 1;
     """, (cat_filter, estimated_cost, estimated_cost))
     row = cursor.fetchone()
-    
+
     if not row:
         cursor.execute("""
-            SELECT * FROM approval_matrix 
-            WHERE min_value <= %s 
+            SELECT * FROM approval_matrix
+            WHERE min_value <= %s
               AND (max_value >= %s OR max_value IS NULL)
-            ORDER BY min_value DESC 
+            ORDER BY min_value DESC
             LIMIT 1;
         """, (estimated_cost, estimated_cost))
         row = cursor.fetchone()
 
     return dict(row) if row else {"min_responses_required": 1, "response_time_limit_days": 7}
 
+
 def get_system_prompt_from_db(conn, process_name="Email Reply Classification"):
     try:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT prompt_template, selected_model, is_active 
-                FROM system_prompts 
+                SELECT prompt_template, selected_model, is_active
+                FROM system_prompts
                 WHERE process = %s;
                 """,
                 (process_name,)
@@ -111,7 +176,7 @@ def get_system_prompt_from_db(conn, process_name="Email Reply Classification"):
                 }
     except Exception as e:
         log(f"Error fetching prompt from system_prompts: {e}", "WARNING")
-    
+
     return {
         "template": "Sender: {sender_email}\nSubject: {subject}\nBody: {body}\nClassify as APPROVE, REJECT, RECOMMEND_APPROVE, RECOMMEND_REJECT, or NEUTRAL as JSON.",
         "model": "gemini-3.5-flash",
@@ -121,7 +186,7 @@ def get_system_prompt_from_db(conn, process_name="Email Reply Classification"):
 
 def classify_reply_with_gemini(conn, sender_email, subject, body):
     prompt_config = get_system_prompt_from_db(conn, process_name="Email Reply Classification")
-    
+
     if not prompt_config["is_active"]:
         log("Email Reply Classification prompt is disabled in system_prompts. Defaulting to NEUTRAL.", "WARNING")
         return {"classification": "NEUTRAL", "summary_notes": "Prompt disabled in system configuration."}
@@ -129,9 +194,11 @@ def classify_reply_with_gemini(conn, sender_email, subject, body):
     template = prompt_config["template"]
     model_name = prompt_config["model"] or "gemini-3.5-flash"
 
-    prompt = template.replace("{sender_email}", sender_email) \
-                     .replace("{subject}", subject or "") \
-                     .replace("{body}", body or "")
+    prompt = (
+        template.replace("{sender_email}", sender_email)
+        .replace("{subject}", subject or "")
+        .replace("{body}", body or "")
+    )
 
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
@@ -144,170 +211,194 @@ def classify_reply_with_gemini(conn, sender_email, subject, body):
             model=model_name,
             contents=prompt,
         )
-        
+
         cleaned_text = response.text.replace("```json", "").replace("```", "").strip()
         result = json.loads(cleaned_text)
         return result
     except Exception as e:
         log(f"Gemini SDK classification error: {e}", "WARNING")
         return {"classification": "NEUTRAL", "summary_notes": "Failed to parse via Gemini fallback."}
-        
-def fetch_approval_replies(conn):
-    imap_server = os.getenv("IMAP_SERVER", "imap.gmail.com")
-    email_account = os.getenv("SENDER_EMAIL")
-    email_password = os.getenv("SENDER_PASSWORD")
 
-    if not email_account or not email_password:
-        log("SENDER_EMAIL or SENDER_PASSWORD missing.", "ERROR")
-        return [], [], [], []
 
-    log(f"Connecting to IMAP inbox at {imap_server}...")
-    try:
-        mail = imaplib.IMAP4_SSL(imap_server, 993)
-        mail.login(email_account, email_password)
-        mail.select("inbox")
+def decode_body_text(msg):
+    """Extract plain text body cleanly from single-part or multipart emails."""
+    if msg.is_multipart():
+        for part in msg.walk():
+            content_type = part.get_content_type()
+            disposition = str(part.get("Content-Disposition") or "")
+            if content_type == "text/plain" and "attachment" not in disposition.lower():
+                charset = part.get_content_charset() or "utf-8"
+                payload = part.get_payload(decode=True)
+                if isinstance(payload, bytes):
+                    return payload.decode(charset, errors="replace")
+    else:
+        charset = msg.get_content_charset() or "utf-8"
+        payload = msg.get_payload(decode=True)
+        if isinstance(payload, bytes):
+            return payload.decode(charset, errors="replace")
+    return ""
 
-        status, messages = mail.search(None, 'UNSEEN')
-        if status != "OK" or not messages or messages == [b'']:
-            log("No new unread approval emails found in inbox.")
-            mail.logout()
-            return [], [], [], []
 
-        raw_data = messages[0]
-        email_ids = raw_data.split() if isinstance(raw_data, bytes) else str(raw_data).split()
-        latest_email_ids = email_ids[-20:]
-        log(f"Scanning latest {len(latest_email_ids)} unread workflow email(s)...")
+def extract_top_reply(body):
+    top_reply = (body or "").strip()
+    reply_splitters = ["-----Original Message-----", "From:", "On ", "Am ", "Le ", "wrote:"]
+    for splitter in reply_splitters:
+        if splitter in top_reply:
+            top_reply = top_reply.split(splitter)[0]
 
-        recommendations_approval = []
-        recommendations_rejection = []
-        final_approvals = []
-        final_rejections = []
+    clean_lines = []
+    for line in top_reply.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(">"):
+            continue
+        clean_lines.append(stripped)
+    return "\n".join(clean_lines).strip()
 
-        for e_id in latest_email_ids:
-            res, msg_data = mail.fetch(e_id, '(RFC822)')
-            for response_part in msg_data:
-                if isinstance(response_part, tuple) and len(response_part) > 1:
-                    raw_bytes = response_part[1]
-                    if not isinstance(raw_bytes, bytes):
-                        continue
 
-                    msg = email.message_from_bytes(raw_bytes)
-                    
-                    date_header = msg.get('Date')
-                    if date_header:
-                        parsed_date_tuple = email.utils.parsedate_tz(date_header)
-                        if parsed_date_tuple:
-                            email_timestamp = datetime.datetime.fromtimestamp(email.utils.mktime_tz(parsed_date_tuple))
-                        else:
-                            email_timestamp = datetime.datetime.now()
+def mark_emails_as_seen(mail, imap_ids):
+    """Mark successfully committed IMAP message IDs as \\Seen."""
+    if not mail or not imap_ids:
+        return
+    seen_ids = set()
+    for e_id in imap_ids:
+        if not e_id:
+            continue
+        key = e_id if isinstance(e_id, bytes) else str(e_id).encode("utf-8")
+        if key in seen_ids:
+            continue
+        seen_ids.add(key)
+        try:
+            mail.store(key, "+FLAGS", "\\Seen")
+        except Exception as exc:
+            log(f"Could not mark IMAP ID {key!r} as \\Seen: {exc}", "WARNING")
+
+
+def fetch_approval_replies(conn, mail, search_criteria="UNSEEN", max_messages=50):
+    """
+    Fetch approval reply messages without marking them as \\Seen during fetch.
+    Returns:
+      recommendations_approval, recommendations_rejection, final_approvals, final_rejections, candidate_imap_ids
+    """
+    recommendations_approval = []
+    recommendations_rejection = []
+    final_approvals = []
+    final_rejections = []
+    candidate_imap_ids = []
+
+    status, messages = mail.search(None, search_criteria)
+    if status != "OK" or not messages or messages == [b""]:
+        log(f"No matching approval emails found in inbox for criteria '{search_criteria}'.")
+        return [], [], [], [], []
+
+    raw_data = messages[0]
+    email_ids = raw_data.split() if isinstance(raw_data, bytes) else str(raw_data).split()
+    latest_email_ids = email_ids[-max_messages:]
+    log(f"Scanning latest {len(latest_email_ids)} workflow email(s) matching '{search_criteria}'...")
+
+    for e_id in latest_email_ids:
+        res, msg_data = mail.fetch(e_id, "(RFC822)")
+        if res != "OK" or not msg_data:
+            continue
+
+        for response_part in msg_data:
+            if not (isinstance(response_part, tuple) and len(response_part) > 1):
+                continue
+            raw_bytes = response_part[1]
+            if not isinstance(raw_bytes, bytes):
+                continue
+
+            msg = email.message_from_bytes(raw_bytes)
+            email_timestamp = parse_email_timestamp_utc(msg)
+            message_id = (msg.get("Message-ID") or "").strip()
+
+            subject_header = msg.get("Subject", "")
+            decoded_subject = ""
+            if subject_header:
+                for text, encoding in decode_header(subject_header):
+                    if isinstance(text, bytes):
+                        decoded_subject += text.decode(encoding if encoding else "utf-8", errors="replace")
                     else:
-                        email_timestamp = datetime.datetime.now()
+                        decoded_subject += str(text)
 
-                    subject_header = msg.get('Subject', '')
-                    
-                    decoded_subject = ""
-                    if subject_header:
-                        for text, encoding in decode_header(subject_header):
-                            if isinstance(text, bytes):
-                                decoded_subject += text.decode(encoding if encoding else 'utf-8', errors='ignore')
-                            else:
-                                decoded_subject += str(text)
+            body = decode_body_text(msg)
+            po_id = extract_po_id(decoded_subject, body)
+            log(f"Inspecting Subject: '{decoded_subject}' | Extracted PO-ID: {po_id}")
+            if not po_id:
+                continue
 
-                    body = ""
-                    if msg.is_multipart():
-                        for part in msg.walk():
-                            if part.get_content_type() == "text/plain":
-                                payload = part.get_payload(decode=True)
-                                if isinstance(payload, bytes):
-                                    body = payload.decode(errors='ignore')
-                                break
-                    else:
-                        payload = msg.get_payload(decode=True)
-                        if isinstance(payload, bytes):
-                            body = payload.decode(errors='ignore')
-                    
-                    po_id = extract_po_id(decoded_subject, body)
-                    log(f"Inspecting Subject: '{decoded_subject}' | Extracted PO-ID: {po_id}")
-                    if not po_id:
-                        continue
+            candidate_imap_ids.append(e_id)
 
-                    top_reply = body.strip()
-                    reply_splitters = ["-----Original Message-----", "From:", "On ", "Am ", "Le ", "wrote:"]
-                    for splitter in reply_splitters:
-                        if splitter in top_reply:
-                            top_reply = top_reply.split(splitter)[0]
+            sender_raw = str(msg.get("From", "")).lower()
+            sender_match = re.search(r"<([^>]+)>", sender_raw)
+            sender_clean = sender_match.group(1).strip() if sender_match else sender_raw.strip()
 
-                    lines = top_reply.splitlines()
-                    clean_lines = []
-                    for line in lines:
-                        stripped = line.strip()
-                        if not stripped:
-                            continue
-                        if stripped.startswith('>'):
-                            continue
-                        clean_lines.append(stripped)
+            po_label = f"PO-ID-{po_id}"
+            with conn.cursor() as dedup_cursor:
+                if is_already_processed(dedup_cursor, po_label, sender_clean, email_timestamp, message_id):
+                    log(f"Skipping already-logged reply for {po_label} from {sender_clean} ({email_timestamp.isoformat()}).")
+                    continue
 
-                    clean_reply_notes = "\n".join(clean_lines).strip()
-                    
-                    sender = str(msg.get('From', '')).lower()
-                    sender_match = re.search(r'<([^>]+)>', sender)
-                    sender_clean = sender_match.group(1).strip() if sender_match else sender.strip()
+            clean_reply_notes = extract_top_reply(body)
+            ai_decision = classify_reply_with_gemini(conn, sender_clean, decoded_subject, clean_reply_notes)
+            intent = ai_decision.get("classification")
+            voter_email = (ai_decision.get("voter_email") or sender_clean).strip().lower()
+            parsed_notes = ai_decision.get("summary_notes") or clean_reply_notes
 
-                    ai_decision = classify_reply_with_gemini(conn, sender_clean, decoded_subject, clean_reply_notes)
-                    intent = ai_decision.get("classification")
-                    voter_email = ai_decision.get("voter_email", sender_clean).strip().lower()
-                    parsed_notes = ai_decision.get("summary_notes", clean_reply_notes)
+            payload_meta = {
+                "po_id": po_id,
+                "sender": sender_clean,
+                "voter": voter_email or sender_clean,
+                "notes": parsed_notes,
+                "timestamp": email_timestamp,
+                "message_id": message_id,
+                "imap_id": e_id,
+            }
 
-                    payload_meta = {
-                        "po_id": po_id, 
-                        "sender": sender_clean, 
-                        "voter": voter_email or sender_clean, 
-                        "notes": parsed_notes,
-                        "timestamp": email_timestamp
-                    }
+            with conn.cursor() as perm_cursor:
+                auth_check = verify_approver_authority(perm_cursor, payload_meta["voter"], "Approval Authority")
+                finance_check = verify_approver_authority(perm_cursor, payload_meta["voter"], "Finance Review")
 
-                    with conn.cursor() as perm_cursor:
-                        auth_check = verify_approver_authority(perm_cursor, payload_meta["voter"], 'Approval Authority')
-                        finance_check = verify_approver_authority(perm_cursor, payload_meta["voter"], 'Finance Review')
+            if not auth_check["authorized"] and finance_check["authorized"]:
+                if intent in ["APPROVE", "RECOMMEND_APPROVE"]:
+                    recommendations_approval.append(payload_meta)
+                    log(f"Reassigned approval from Finance Reviewer {payload_meta['voter']} to FINANCE RECOMMENDATION.")
+                elif intent in ["REJECT", "RECOMMEND_REJECT"]:
+                    recommendations_rejection.append(payload_meta)
+                    log(f"Reassigned rejection from Finance Reviewer {payload_meta['voter']} to FINANCE REJECTION.")
+                else:
+                    write_control_log(
+                        conn, po_label, "Informational Reply", sender_clean,
+                        parsed_notes, email_timestamp, message_id=message_id
+                    )
+                    log(f"Email from Finance Reviewer {sender_clean} classified as NEUTRAL.")
 
-                    if not auth_check["authorized"] and finance_check["authorized"]:
-                        if intent in ["APPROVE", "RECOMMEND_APPROVE"]:
-                            recommendations_approval.append(payload_meta)
-                            log(f"ℹ️ Reassigned approval from Finance Reviewer {payload_meta['voter']} to FINANCE RECOMMENDATION.")
-                        elif intent in ["REJECT", "RECOMMEND_REJECT"]:
-                            recommendations_rejection.append(payload_meta)
-                            log(f"ℹ️ Reassigned rejection from Finance Reviewer {payload_meta['voter']} to FINANCE REJECTION.")
-                        else:
-                            write_control_log(conn, f"PO-ID-{po_id}", "Informational Reply", sender_clean, parsed_notes, email_timestamp)
-                            log(f"ℹ️ Email from Finance Reviewer {sender_clean} classified as NEUTRAL.")
+            elif auth_check["authorized"]:
+                if intent in ["APPROVE", "RECOMMEND_APPROVE"]:
+                    final_approvals.append(payload_meta)
+                elif intent in ["REJECT", "RECOMMEND_REJECT"]:
+                    final_rejections.append(payload_meta)
+                else:
+                    write_control_log(
+                        conn, po_label, "Informational Reply", sender_clean,
+                        parsed_notes, email_timestamp, message_id=message_id
+                    )
+                    log(f"Email from Director {payload_meta['voter']} classified as NEUTRAL.")
+            else:
+                write_control_log(
+                    conn, po_label, "Unauthorized Action Blocked", sender_clean,
+                    "Sender lacks recognized approval or review authority.", email_timestamp, message_id=message_id
+                )
+                log(f"Unauthorized sender blocked: {sender_clean}", "WARNING")
 
-                    elif auth_check["authorized"]:
-                        if intent in ["APPROVE", "RECOMMEND_APPROVE"]:
-                            final_approvals.append(payload_meta)
-                        elif intent in ["REJECT", "RECOMMEND_REJECT"]:
-                            final_rejections.append(payload_meta)
-                        else:
-                            write_control_log(conn, f"PO-ID-{po_id}", "Informational Reply", sender_clean, parsed_notes, email_timestamp)
-                            log(f"ℹ️ Email from Director {payload_meta['voter']} classified as NEUTRAL.")
-                    else:
-                        write_control_log(conn, f"PO-ID-{po_id}", "Unauthorized Action Blocked", sender_clean, "Sender lacks recognized approval or review authority.", email_timestamp)
-                        log(f"⚠️ Unauthorized sender blocked: {sender_clean}", "WARNING")
+    return recommendations_approval, recommendations_rejection, final_approvals, final_rejections, candidate_imap_ids
 
-                    mail.store(e_id, '+FLAGS', '\\Seen')
-
-        mail.logout()
-        return recommendations_approval, recommendations_rejection, final_approvals, final_rejections
-
-    except Exception as e:
-        log(f"IMAP Processing Error: {e}", "ERROR")
-        return [], [], [], []
 
 def verify_approver_authority(cursor, sender_email, required_permission):
     cursor.execute(
         """
-        SELECT approval_permission 
-        FROM approvers 
-        WHERE (LOWER(email) = LOWER(%s) OR LOWER(temp_email) = LOWER(%s)) 
+        SELECT approval_permission
+        FROM approvers
+        WHERE (LOWER(email) = LOWER(%s) OR LOWER(temp_email) = LOWER(%s))
           AND active = 'YES';
         """,
         (sender_email, sender_email)
@@ -315,39 +406,131 @@ def verify_approver_authority(cursor, sender_email, required_permission):
     row = cursor.fetchone()
     if not row:
         return {"authorized": False, "is_chair": False, "permission": None}
-    
+
     user_permission = row.get('approval_permission') or ''
     is_chair = 'Chair' in user_permission
-    
+
     if required_permission == 'Approval Authority':
         authorized = ('Approval Authority' in user_permission or is_chair)
     elif required_permission == 'Finance Review':
         authorized = ('Finance Review' in user_permission or 'Approval Authority' in user_permission or is_chair)
     else:
         authorized = False
-        
+
     return {"authorized": authorized, "is_chair": is_chair, "permission": user_permission}
 
-def process_replies():
+
+def evaluate_vote_outcome(cursor, record, po_number, now_utc):
+    cursor.execute("""
+        SELECT actor_email, action_type
+        FROM workflow_control_log
+        WHERE po_number = %s AND action_type IN ('Inbound Approval', 'Board Approval', 'Inbound Rejection');
+    """, (po_number,))
+    all_votes = cursor.fetchall()
+
+    latest_votes = {}
+    for vote in all_votes:
+        if vote.get('actor_email'):
+            latest_votes[vote['actor_email'].lower()] = vote['action_type']
+
+    approved_emails = [addr for addr, action in latest_votes.items() if action in ('Inbound Approval', 'Board Approval')]
+    rejected_emails = [addr for addr, action in latest_votes.items() if action == 'Inbound Rejection']
+
+    chair_approved = False
+    if approved_emails:
+        cursor.execute("""
+            SELECT count(*) AS chair_count
+            FROM approvers
+            WHERE LOWER(email) = ANY(%s)
+              AND approval_permission LIKE '%%Chair%%';
+        """, (approved_emails,))
+        chair_row = cursor.fetchone() or {}
+        chair_approved = (chair_row.get('chair_count', 0) > 0)
+
+    matrix_rule = get_matrix_rule_for_po(
+        cursor,
+        record.get('expense_type'),
+        record.get('is_budgeted'),
+        float(record.get('estimated_cost', 0) or 0)
+    )
+    min_responses = int(matrix_rule.get('min_responses_required') or 1)
+    time_limit_days = int(matrix_rule.get('response_time_limit_days') or 7)
+
+    chair_requested_raw = record.get('chair_requested_at')
+    time_elapsed = False
+    if chair_requested_raw:
+        chair_requested_utc = to_utc_datetime(chair_requested_raw, fallback=now_utc)
+        deadline_utc = chair_requested_utc + datetime.timedelta(days=time_limit_days)
+        time_elapsed = now_utc > deadline_utc
+
+    requires_chair = bool(record.get('requires_chair_approval', False))
+    current_approvals = len(approved_emails)
+    current_rejections = len(rejected_emails)
+    chair_status_text = "Approved" if chair_approved else "Pending"
+
+    if current_rejections > 0 and current_approvals < min_responses:
+        new_status = 'Rejected'
+        detailed_status = f"REJECTED (Approvals: {current_approvals}/{min_responses}, Rejections: {current_rejections}; Chair: {chair_status_text})"
+    elif current_approvals >= min_responses and (not requires_chair or chair_approved):
+        new_status = 'Approved'
+        detailed_status = f"APPROVED (Quorum Met: {current_approvals}/{min_responses}; Chair: {chair_status_text})"
+    elif time_elapsed and current_approvals < min_responses:
+        new_status = 'Expired'
+        detailed_status = f"EXPIRED (Time Limit of {time_limit_days} days elapsed. Quorum unmet: {current_approvals}/{min_responses})"
+    else:
+        new_status = 'Partially Approved'
+        detailed_status = f"PENDING APPROVAL (Approvals: {current_approvals}/{min_responses}, Time Limit: {time_limit_days}d; Chair: {chair_status_text})"
+
+    return new_status, detailed_status
+
+
+def process_replies(search_criteria="UNSEEN"):
     log("Starting Inbox Reply Processor...")
+    imap_server = os.getenv("IMAP_SERVER", "imap.gmail.com")
+    email_account = os.getenv("SENDER_EMAIL")
+    email_password = os.getenv("SENDER_PASSWORD")
+
+    if not email_account or not email_password:
+        log("SENDER_EMAIL or SENDER_PASSWORD missing.", "ERROR")
+        return
+
+    conn = None
+    mail = None
+
     try:
         conn = get_db_connection()
         ensure_audit_log_table(conn)
-        
-        recommendations_approval, recommendations_rejection, final_approvals, final_rejections = fetch_approval_replies(conn)
-        
+
+        log(f"Connecting to IMAP inbox at {imap_server}...")
+        mail = imaplib.IMAP4_SSL(imap_server, 993)
+        mail.login(email_account, email_password)
+        mail.select("inbox")
+
+        (
+            recommendations_approval,
+            recommendations_rejection,
+            final_approvals,
+            final_rejections,
+            candidate_imap_ids,
+        ) = fetch_approval_replies(conn, mail, search_criteria=search_criteria)
+
         if not any([recommendations_approval, recommendations_rejection, final_approvals, final_rejections]):
             log("No actionable email replies detected. Processing complete.")
-            conn.close()
             return
 
-        all_po_ids = list(set(
-            [item["po_id"] for item in recommendations_approval] + 
-            [item["po_id"] for item in recommendations_rejection] + 
-            [item["po_id"] for item in final_approvals] + 
-            [item["po_id"] for item in final_rejections]
-        ))
+        all_po_ids = list({
+            item["po_id"]
+            for item in (
+                recommendations_approval
+                + recommendations_rejection
+                + final_approvals
+                + final_rejections
+            )
+        })
         log(f"Found replies for PO IDs: {all_po_ids}")
+
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+        committed_imap_ids = []
 
         with conn.cursor() as cursor:
             cursor.execute(
@@ -363,40 +546,48 @@ def process_replies():
                 record = po_id_map.get(po_id)
                 if record:
                     cursor.execute("""
-                        UPDATE po_log 
-                        SET submission_status = CASE 
+                        UPDATE po_log
+                        SET submission_status = CASE
                                 WHEN submission_status = 'Finance Review' THEN 'Finance Recommended'
-                                ELSE submission_status 
+                                ELSE submission_status
                             END
                         WHERE id = %s;
                     """, (record['id'],))
                     conn.commit()
+
                     notes = meta.get("notes") or "Finance Committee recommended for approval."
                     voter = meta.get("voter") or meta.get("sender")
-                    email_ts = meta.get("timestamp")
-                    
-                    write_control_log(conn, record['po_number'], "Finance Review - Approval", voter, notes, email_ts)
-                    log(f"✅ PO '{record['po_number']}' recorded as Finance Review - Approval by {voter}.")
+                    email_ts = to_utc_datetime(meta.get("timestamp"), fallback=now_utc)
+                    msg_id = meta.get("message_id", "")
+
+                    write_control_log(conn, record['po_number'], "Finance Review - Approval", voter, notes, email_ts, message_id=msg_id)
+                    if meta.get("imap_id") is not None:
+                        committed_imap_ids.append(meta["imap_id"])
+                    log(f"PO '{record['po_number']}' recorded as Finance Review - Approval by {voter}.")
 
             for meta in recommendations_rejection:
                 po_id = int(meta["po_id"])
                 record = po_id_map.get(po_id)
                 if record:
                     cursor.execute("""
-                        UPDATE po_log 
-                        SET submission_status = CASE 
+                        UPDATE po_log
+                        SET submission_status = CASE
                                 WHEN submission_status = 'Finance Review' THEN 'Finance Rejected'
-                                ELSE submission_status 
+                                ELSE submission_status
                             END
                         WHERE id = %s;
                     """, (record['id'],))
                     conn.commit()
+
                     notes = meta.get("notes") or "Finance Committee recommended for rejection."
                     voter = meta.get("voter") or meta.get("sender")
-                    email_ts = meta.get("timestamp")
-                    
-                    write_control_log(conn, record['po_number'], "Finance Review - Rejection", voter, notes, email_ts)
-                    log(f"❌ PO '{record['po_number']}' recorded as Finance Review - Rejection by {voter}.")
+                    email_ts = to_utc_datetime(meta.get("timestamp"), fallback=now_utc)
+                    msg_id = meta.get("message_id", "")
+
+                    write_control_log(conn, record['po_number'], "Finance Review - Rejection", voter, notes, email_ts, message_id=msg_id)
+                    if meta.get("imap_id") is not None:
+                        committed_imap_ids.append(meta["imap_id"])
+                    log(f"PO '{record['po_number']}' recorded as Finance Review - Rejection by {voter}.")
 
             # 2. PROCESS FINAL APPROVALS
             for meta in final_approvals:
@@ -408,156 +599,104 @@ def process_replies():
                 po_number = record['po_number']
                 actual_voter = meta.get("voter") or meta.get("sender")
                 forwarded_by = meta.get("sender")
-                email_ts = meta.get("timestamp")
+                email_ts = to_utc_datetime(meta.get("timestamp"), fallback=now_utc)
+                msg_id = meta.get("message_id", "")
 
                 auth_info = verify_approver_authority(cursor, actual_voter, 'Approval Authority')
                 if not auth_info["authorized"]:
-                    log(f"⚠️ Unauthorized action attempt by {actual_voter} for PO {po_number}", "WARNING")
-                    write_control_log(conn, po_number, "Unauthorized Action Blocked", forwarded_by, f"Voter {actual_voter} lacks approval authority.", email_ts)
+                    log(f"Unauthorized action attempt by {actual_voter} for PO {po_number}", "WARNING")
+                    write_control_log(
+                        conn, po_number, "Unauthorized Action Blocked", forwarded_by,
+                        f"Voter {actual_voter} lacks approval authority.", email_ts, message_id=msg_id
+                    )
+                    if meta.get("imap_id") is not None:
+                        committed_imap_ids.append(meta["imap_id"])
                     continue
 
-                write_control_log(conn, po_number, "Inbound Approval", actual_voter, meta.get("notes") or "Approved via email reply.", email_ts)
-
-                cursor.execute("""
-                    SELECT actor_email, action_type 
-                    FROM workflow_control_log 
-                    WHERE po_number = %s AND action_type IN ('Inbound Approval', 'Board Approval', 'Inbound Rejection');
-                """, (po_number,))
-                all_votes = cursor.fetchall()
-
-                latest_votes = {}
-                for vote in all_votes:
-                    latest_votes[vote['actor_email'].lower()] = vote['action_type']
-
-                approved_emails = [email for email, action in latest_votes.items() if action in ('Inbound Approval', 'Board Approval')]
-                rejected_emails = [email for email, action in latest_votes.items() if action == 'Inbound Rejection']
-
-                cursor.execute("""
-                    SELECT count(*) as chair_count 
-                    FROM approvers 
-                    WHERE LOWER(email) = ANY(%s) 
-                      AND approval_permission LIKE '%%Chair%%';
-                """, (approved_emails,))
-                chair_approved = (cursor.fetchone()['chair_count'] > 0)
-
-                # --- DYNAMIC MATRIX LOOKUP FOR QUORUM & TIME LIMIT ---
-                matrix_rule = get_matrix_rule_for_po(
-                    cursor, 
-                    record.get('expense_type'), 
-                    record.get('is_budgeted'), 
-                    float(record.get('estimated_cost', 0))
+                write_control_log(
+                    conn, po_number, "Inbound Approval", actual_voter,
+                    meta.get("notes") or "Approved via email reply.", email_ts, message_id=msg_id
                 )
-                min_responses = int(matrix_rule.get('min_responses_required') or 1)
-                time_limit_days = int(matrix_rule.get('response_time_limit_days') or 7)
-                
-                # Check if response time limit has elapsed
-                chair_requested_at = record.get('chair_requested_at')
-                time_elapsed = False
-                if chair_requested_at:
-                    if isinstance(chair_requested_at, str):
-                        try:
-                            chair_requested_at = datetime.datetime.fromisoformat(chair_requested_at)
-                        except ValueError:
-                            chair_requested_at = datetime.datetime.now()
-                    deadline = chair_requested_at + datetime.timedelta(days=time_limit_days)
-                    time_elapsed = datetime.datetime.now() > deadline
 
-                requires_chair = record.get('requires_chair_approval', False)
-                current_approvals = len(approved_emails)
-                current_rejections = len(rejected_emails)
-                chair_status_text = "Approved" if chair_approved else "Pending"
-
-                # --- EVALUATE STATUS WITH TIME & QUORUM RULES ---
-                if current_rejections > 0 and current_approvals < min_responses:
-                    new_status = 'Rejected'
-                    detailed_status = f"REJECTED (Approvals: {current_approvals}/{min_responses}, Rejections: {current_rejections}; Chair: {chair_status_text})"
-                elif current_approvals >= min_responses and (not requires_chair or chair_approved):
-                    new_status = 'Approved'
-                    detailed_status = f"APPROVED (Quorum Met: {current_approvals}/{min_responses}; Chair: {chair_status_text})"
-                elif time_elapsed and current_approvals < min_responses:
-                    new_status = 'Expired'
-                    detailed_status = f"EXPIRED (Time Limit of {time_limit_days} days elapsed. Quorum unmet: {current_approvals}/{min_responses})"
-                else:
-                    new_status = 'Partially Approved'
-                    detailed_status = f"PENDING APPROVAL (Approvals: {current_approvals}/{min_responses}, Time Limit: {time_limit_days}d; Chair: {chair_status_text})"
+                new_status, detailed_status = evaluate_vote_outcome(cursor, record, po_number, now_utc)
 
                 cursor.execute("""
-                    UPDATE po_log 
+                    UPDATE po_log
                     SET submission_status = %s, calculated_approval_status = %s
                     WHERE id = %s;
                 """, (new_status, detailed_status, record['id']))
                 conn.commit()
 
-                log(f"✅ PO '{po_number}' updated to {new_status.upper()} [{detailed_status}] (Vote logged by {actual_voter}).")
+                if meta.get("imap_id") is not None:
+                    committed_imap_ids.append(meta["imap_id"])
+
+                log(f"PO '{po_number}' updated to {new_status.upper()} [{detailed_status}] (Vote logged by {actual_voter}).")
 
             # 3. PROCESS REJECTIONS
             for meta in final_rejections:
                 po_id = int(meta["po_id"])
                 record = po_id_map.get(po_id)
-                if record:
-                    po_number = record['po_number']
-                    actual_voter = meta.get("voter") or meta.get("sender")
-                    forwarded_by = meta.get("sender")
-                    email_ts = meta.get("timestamp")
+                if not record:
+                    continue
 
-                    auth_info = verify_approver_authority(cursor, actual_voter, 'Approval Authority')
-                    if not auth_info["authorized"]:
-                        log(f"⚠️ Unauthorized rejection attempt by {actual_voter} for PO {po_number}", "WARNING")
-                        write_control_log(conn, po_number, "Unauthorized Action Blocked", forwarded_by, f"Voter {actual_voter} lacks approval authority.", email_ts)
-                        continue
+                po_number = record['po_number']
+                actual_voter = meta.get("voter") or meta.get("sender")
+                forwarded_by = meta.get("sender")
+                email_ts = to_utc_datetime(meta.get("timestamp"), fallback=now_utc)
+                msg_id = meta.get("message_id", "")
 
-                    write_control_log(conn, po_number, "Inbound Rejection", actual_voter, meta.get("notes") or "Marked as rejected via email reply.", email_ts)
-
-                    cursor.execute("""
-                        SELECT actor_email, action_type 
-                        FROM workflow_control_log 
-                        WHERE po_number = %s AND action_type IN ('Inbound Approval', 'Board Approval', 'Inbound Rejection');
-                    """, (po_number,))
-                    all_votes = cursor.fetchall()
-
-                    latest_votes = {}
-                    for vote in all_votes:
-                        latest_votes[vote['actor_email'].lower()] = vote['action_type']
-
-                    approved_emails = [email for email, action in latest_votes.items() if action in ('Inbound Approval', 'Board Approval')]
-                    rejected_emails = [email for email, action in latest_votes.items() if action == 'Inbound Rejection']
-
-                    cursor.execute("""
-                        SELECT count(*) as chair_count 
-                        FROM approvers 
-                        WHERE LOWER(email) = ANY(%s) 
-                          AND approval_permission LIKE '%%Chair%%';
-                    """, (approved_emails,))
-                    chair_approved = (cursor.fetchone()['chair_count'] > 0)
-
-                    # --- DYNAMIC MATRIX LOOKUP FOR QUORUM & TIME LIMIT ---
-                    matrix_rule = get_matrix_rule_for_po(
-                        cursor, 
-                        record.get('expense_type'), 
-                        record.get('is_budgeted'), 
-                        float(record.get('estimated_cost', 0))
+                auth_info = verify_approver_authority(cursor, actual_voter, 'Approval Authority')
+                if not auth_info["authorized"]:
+                    log(f"Unauthorized rejection attempt by {actual_voter} for PO {po_number}", "WARNING")
+                    write_control_log(
+                        conn, po_number, "Unauthorized Action Blocked", forwarded_by,
+                        f"Voter {actual_voter} lacks approval authority.", email_ts, message_id=msg_id
                     )
-                    min_responses = int(matrix_rule.get('min_responses_required') or 1)
+                    if meta.get("imap_id") is not None:
+                        committed_imap_ids.append(meta["imap_id"])
+                    continue
 
-                    requires_chair = record.get('requires_chair_approval', False)
-                    current_approvals = len(approved_emails)
-                    current_rejections = len(rejected_emails)
-                    chair_status_text = "Approved" if chair_approved else "Pending"
+                write_control_log(
+                    conn, po_number, "Inbound Rejection", actual_voter,
+                    meta.get("notes") or "Marked as rejected via email reply.", email_ts, message_id=msg_id
+                )
 
-                    detailed_status = f"REJECTED (Approvals: {current_approvals}/{min_responses}, Rejections: {current_rejections}; Chair: {chair_status_text})"
+                _, detailed_status = evaluate_vote_outcome(cursor, record, po_number, now_utc)
 
-                    cursor.execute("""
-                        UPDATE po_log 
-                        SET submission_status = 'Rejected', calculated_approval_status = %s
-                        WHERE id = %s;
-                    """, (detailed_status, record['id']))
-                    conn.commit()
-                    
-                    log(f"❌ PO ID '{record['id']}' updated to REJECTED [{detailed_status}] (Vote logged by {actual_voter}).")
+                cursor.execute("""
+                    UPDATE po_log
+                    SET submission_status = 'Rejected', calculated_approval_status = %s
+                    WHERE id = %s;
+                """, (detailed_status, record['id']))
+                conn.commit()
 
-        conn.close()
+                if meta.get("imap_id") is not None:
+                    committed_imap_ids.append(meta["imap_id"])
+
+                log(f"PO ID '{record['id']}' updated to REJECTED [{detailed_status}] (Vote logged by {actual_voter}).")
+
+        # Mark emails as \Seen only AFTER database updates have committed
+        mark_emails_as_seen(mail, committed_imap_ids)
+
     except Exception as db_err:
+        if conn:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
         log(f"Database sync error: {db_err}", "CRITICAL")
+    finally:
+        if mail is not None:
+            try:
+                mail.logout()
+            except Exception:
+                pass
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
 
 if __name__ == "__main__":
     process_replies()
