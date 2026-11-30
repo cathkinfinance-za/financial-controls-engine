@@ -293,7 +293,34 @@ def mark_emails_as_seen(mail, imap_ids):
             log(f"Could not mark IMAP ID {key!r} as \\Seen: {exc}", "WARNING")
 
 
-def fetch_approval_replies(conn, mail, search_criteria="ALL", max_messages=50):
+def _quote_imap_term(value):
+    escaped = str(value).replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def build_imap_search_criteria(search_criteria="ALL", target_po_id=None):
+    """
+    Build an IMAP SEARCH criteria string. When target_po_id is provided, narrows
+    the IMAP query to messages containing the PO-ID token so unrelated emails
+    (and Gemini API calls) are skipped immediately.
+    """
+    base_criteria = (search_criteria or "ALL").strip() or "ALL"
+    if target_po_id is None or str(target_po_id).strip() == "":
+        return base_criteria
+
+    po_id_str = str(int(target_po_id))
+    po_token = f"PO-ID: {po_id_str}"
+    quoted_token = _quote_imap_term(po_token)
+
+    # IMAP SEARCH does not support nested OR inside arbitrary parenthesized groups easily,
+    # so searching TEXT/BODY/SUBJECT for the PO-ID token and verifying via extract_po_id()
+    # works reliably across Gmail IMAP and standard IMAP servers.
+    if base_criteria.upper() == "ALL":
+        return f'TEXT {quoted_token}'
+    return f'({base_criteria}) TEXT {quoted_token}'
+
+
+def fetch_approval_replies(conn, mail, search_criteria="ALL", max_messages=50, target_po_id=None):
     """
     Fetch approval reply messages without marking them as \\Seen during fetch.
     Returns:
@@ -305,15 +332,16 @@ def fetch_approval_replies(conn, mail, search_criteria="ALL", max_messages=50):
     final_rejections = []
     candidate_imap_ids = []
 
-    status, messages = mail.search(None, search_criteria)
+    effective_criteria = build_imap_search_criteria(search_criteria, target_po_id=target_po_id)
+    status, messages = mail.search(None, effective_criteria)
     if status != "OK" or not messages or messages == [b""]:
-        log(f"No matching approval emails found in inbox for criteria '{search_criteria}'.")
+        log(f"No matching approval emails found in inbox for criteria '{effective_criteria}'.")
         return [], [], [], [], []
 
     raw_data = messages[0]
     email_ids = raw_data.split() if isinstance(raw_data, bytes) else str(raw_data).split()
     latest_email_ids = email_ids[-max_messages:]
-    log(f"Scanning latest {len(latest_email_ids)} workflow email(s) matching '{search_criteria}'...")
+    log(f"Scanning latest {len(latest_email_ids)} workflow email(s) matching '{effective_criteria}'...")
 
     for e_id in latest_email_ids:
         res, msg_data = mail.fetch(e_id, "(RFC822)")
@@ -344,6 +372,8 @@ def fetch_approval_replies(conn, mail, search_criteria="ALL", max_messages=50):
             po_id = extract_po_id(decoded_subject, body)
             log(f"Inspecting Subject: '{decoded_subject}' | Extracted PO-ID: {po_id}")
             if not po_id:
+                continue
+            if target_po_id is not None and int(po_id) != int(target_po_id):
                 continue
 
             candidate_imap_ids.append(e_id)
@@ -511,7 +541,7 @@ def evaluate_vote_outcome(cursor, record, po_number, now_utc):
     return new_status, detailed_status
 
 
-def process_replies(search_criteria="ALL"):
+def process_replies(search_criteria="ALL", target_po_id=None):
     log("Starting Inbox Reply Processor...")
     imap_server = os.getenv("IMAP_SERVER", "imap.gmail.com")
     email_account = os.getenv("SENDER_EMAIL")
@@ -539,7 +569,12 @@ def process_replies(search_criteria="ALL"):
             final_approvals,
             final_rejections,
             candidate_imap_ids,
-        ) = fetch_approval_replies(conn, mail, search_criteria=search_criteria)
+        ) = fetch_approval_replies(
+            conn,
+            mail,
+            search_criteria=search_criteria,
+            target_po_id=target_po_id,
+        )
 
         if not any([recommendations_approval, recommendations_rejection, final_approvals, final_rejections]):
             log("No actionable email replies detected. Processing complete.")
@@ -725,5 +760,27 @@ def process_replies(search_criteria="ALL"):
                 pass
 
 
+def _parse_cli_args():
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Process PO approval email replies.")
+    parser.add_argument(
+        "--po-id",
+        type=int,
+        default=None,
+        help="Optional PO ID to scope email search and processing to a single PO.",
+    )
+    parser.add_argument(
+        "--search-criteria",
+        type=str,
+        default=os.getenv("IMAP_SEARCH_CRITERIA", "ALL"),
+        help="Base IMAP search criteria (default: ALL).",
+    )
+    return parser.parse_args()
+
+
 if __name__ == "__main__":
-    process_replies()
+    args = _parse_cli_args()
+    env_po_id = os.getenv("TARGET_PO_ID")
+    selected_po_id = args.po_id if args.po_id is not None else (int(env_po_id) if env_po_id and env_po_id.strip().isdigit() else None)
+    process_replies(search_criteria=args.search_criteria, target_po_id=selected_po_id)
