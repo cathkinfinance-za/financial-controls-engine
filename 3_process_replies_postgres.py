@@ -70,28 +70,48 @@ def ensure_audit_log_table(conn):
         conn.commit()
 
 
-def is_already_processed(cursor, po_label, actor_email, email_ts_utc, message_id=""):
+def resolve_po_number(cursor, po_id):
+    """Look up the canonical po_number for a numeric po_id from po_log_with_status, falling back to PO-ID-<id>."""
+    fallback = f"PO-ID-{po_id}"
+    try:
+        cursor.execute(
+            "SELECT po_number FROM po_log_with_status WHERE id = %s LIMIT 1;",
+            (int(po_id),)
+        )
+        row = cursor.fetchone()
+        if row and row.get("po_number"):
+            return str(row["po_number"]).strip()
+    except Exception as e:
+        log(f"Could not resolve po_number for PO-ID {po_id}: {e}", "WARNING")
+    return fallback
+
+
+def is_already_processed(cursor, po_identifiers, actor_email, email_ts_utc, message_id=""):
     """
     Prevent duplicate processing of the same email/thread message across runs.
-    Checks matching Message-ID in system_notes or matching PO + actor + timestamp.
+    Checks matching Message-ID in system_notes or matching PO identifier(s) + actor + timestamp.
     """
+    if isinstance(po_identifiers, str):
+        po_identifiers = [po_identifiers]
+    po_identifiers = [p for p in dict.fromkeys(po_identifiers) if p]
+
     if message_id:
         cursor.execute("""
             SELECT 1 FROM workflow_control_log
-            WHERE po_number = %s
+            WHERE po_number = ANY(%s)
               AND system_notes LIKE %s
             LIMIT 1;
-        """, (po_label, f"%[msg_id:{message_id}]%"))
+        """, (po_identifiers, f"%[msg_id:{message_id}]%"))
         if cursor.fetchone():
             return True
 
     cursor.execute("""
         SELECT 1 FROM workflow_control_log
-        WHERE po_number = %s
+        WHERE po_number = ANY(%s)
           AND LOWER(COALESCE(actor_email, '')) = LOWER(%s)
           AND ABS(EXTRACT(EPOCH FROM (timestamp - %s))) < 5
         LIMIT 1;
-    """, (po_label, actor_email or "", email_ts_utc))
+    """, (po_identifiers, actor_email or "", email_ts_utc))
     return cursor.fetchone() is not None
 
 
@@ -332,10 +352,17 @@ def fetch_approval_replies(conn, mail, search_criteria="ALL", max_messages=50):
             sender_match = re.search(r"<([^>]+)>", sender_raw)
             sender_clean = sender_match.group(1).strip() if sender_match else sender_raw.strip()
 
-            po_label = f"PO-ID-{po_id}"
-            with conn.cursor() as dedup_cursor:
-                if is_already_processed(dedup_cursor, po_label, sender_clean, email_timestamp, message_id):
-                    log(f"Skipping already-logged reply for {po_label} from {sender_clean} ({email_timestamp.isoformat()}).")
+            fallback_po_label = f"PO-ID-{po_id}"
+            with conn.cursor() as lookup_cursor:
+                resolved_po_number = resolve_po_number(lookup_cursor, po_id)
+                if is_already_processed(
+                    lookup_cursor,
+                    [resolved_po_number, fallback_po_label],
+                    sender_clean,
+                    email_timestamp,
+                    message_id
+                ):
+                    log(f"Skipping already-logged reply for {resolved_po_number} from {sender_clean} ({email_timestamp.isoformat()}).")
                     continue
 
             clean_reply_notes = extract_top_reply(body)
@@ -367,7 +394,7 @@ def fetch_approval_replies(conn, mail, search_criteria="ALL", max_messages=50):
                     log(f"Reassigned rejection from Finance Reviewer {payload_meta['voter']} to FINANCE REJECTION.")
                 else:
                     write_control_log(
-                        conn, po_label, "Informational Reply", sender_clean,
+                        conn, resolved_po_number, "Informational Reply", sender_clean,
                         parsed_notes, email_timestamp, message_id=message_id
                     )
                     log(f"Email from Finance Reviewer {sender_clean} classified as NEUTRAL.")
@@ -379,13 +406,13 @@ def fetch_approval_replies(conn, mail, search_criteria="ALL", max_messages=50):
                     final_rejections.append(payload_meta)
                 else:
                     write_control_log(
-                        conn, po_label, "Informational Reply", sender_clean,
+                        conn, resolved_po_number, "Informational Reply", sender_clean,
                         parsed_notes, email_timestamp, message_id=message_id
                     )
                     log(f"Email from Director {payload_meta['voter']} classified as NEUTRAL.")
             else:
                 write_control_log(
-                    conn, po_label, "Unauthorized Action Blocked", sender_clean,
+                    conn, resolved_po_number, "Unauthorized Action Blocked", sender_clean,
                     "Sender lacks recognized approval or review authority.", email_timestamp, message_id=message_id
                 )
                 log(f"Unauthorized sender blocked: {sender_clean}", "WARNING")
