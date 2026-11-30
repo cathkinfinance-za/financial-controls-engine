@@ -39,7 +39,7 @@ jobs:
           TARGET_PO_ID: ${{ inputs.po_id }}
         run: |
           if [ -n "$TARGET_PO_ID" ]; then
-            python 3_process_replies_postgres-v4.py --po-id "$TARGET_PO_ID"
+            python 3_process_replies_postgres.py --po-id "$TARGET_PO_ID"
           else
-            python 3_process_replies_postgres-v4.py
+            python 3_process_replies_postgres.py
           fi
