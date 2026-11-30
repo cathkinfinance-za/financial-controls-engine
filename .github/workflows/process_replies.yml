@@ -3,8 +3,13 @@ name: Process Approval Replies Engine
 on:
   schedule:
     # Runs 3 times a day at 07:00, 12:00, and 15:00 UTC
-    - cron: '0 7,12,15 * * *' 
-  workflow_dispatch: # Allows manual trigger from GitHub UI for testing
+    - cron: '0 7,12,15 * * *'
+  workflow_dispatch:
+    inputs:
+      po_id:
+        description: "Optional PO ID to scope approval reply checks to a single PO"
+        required: false
+        type: string
 
 jobs:
   process-replies:
@@ -18,7 +23,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-  
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
@@ -31,5 +36,10 @@ jobs:
           IMAP_SERVER: ${{ secrets.IMAP_SERVER }}
           SENDER_EMAIL: ${{ secrets.SENDER_EMAIL }}
           SENDER_PASSWORD: ${{ secrets.SENDER_PASSWORD }}
+          TARGET_PO_ID: ${{ inputs.po_id }}
         run: |
-          python 3_process_replies_postgres.py
+          if [ -n "$TARGET_PO_ID" ]; then
+            python 3_process_replies_postgres-v4.py --po-id "$TARGET_PO_ID"
+          else
+            python 3_process_replies_postgres-v4.py
+          fi
