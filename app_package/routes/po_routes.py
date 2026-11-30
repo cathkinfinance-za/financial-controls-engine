@@ -537,7 +537,7 @@ def cron_check_escalations():
         conn.close()
 
 
-def trigger_process_replies_workflow():
+def trigger_process_replies_workflow(po_id=None):
     github_token = os.environ.get("GITHUB_TOKEN")
     repo = "cathkinfinance-za/financial-controls-engine" 
 
@@ -551,6 +551,8 @@ def trigger_process_replies_workflow():
         "Accept": "application/vnd.github.v3+json",
     }
     payload = {"ref": "main"}
+    if po_id is not None and str(po_id).strip() != "":
+        payload["inputs"] = {"po_id": str(int(po_id))}
 
     try:
         response = requests.post(url, json=payload, headers=headers)
@@ -598,9 +600,26 @@ def check_workflow_status():
         
 @po_bp.route("/api/check-approvals", methods=["POST"])
 def check_approvals():
-    po_number = request.json.get("po_number") if request.is_json else None
+    data = request.get_json(silent=True) or {}
+    po_id = data.get("po_id")
+    po_number = data.get("po_number")
+
+    if po_id is None and po_number:
+        conn = None
+        try:
+            conn = get_db_connection()
+            with conn.cursor() as cur:
+                cur.execute("SELECT id FROM po_log WHERE po_number = %s LIMIT 1;", (str(po_number).strip(),))
+                row = cur.fetchone()
+                if row and row.get("id") is not None:
+                    po_id = row["id"]
+        except Exception as e:
+            print(f"Could not resolve po_id for po_number '{po_number}': {e}", flush=True)
+        finally:
+            if conn:
+                conn.close()
     
-    success, msg = trigger_process_replies_workflow()
+    success, msg = trigger_process_replies_workflow(po_id=po_id)
     
     if success:
         return jsonify({
