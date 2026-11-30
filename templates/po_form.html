@@ -750,6 +750,7 @@
 </div>
 
 <script>
+    window.initialPoId = {{ selected_po.id | tojson if selected_po and selected_po.id is not none else 'null' }};
     window.initialPoNumber = {{ selected_po.po_number | tojson if selected_po and selected_po.po_number else '""' }};
     window.initialAiSummary = {{ selected_po.ai_recommendation_summary | tojson if selected_po and selected_po.ai_recommendation_summary else '""' }};
 </script>
