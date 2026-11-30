@@ -273,7 +273,7 @@ def mark_emails_as_seen(mail, imap_ids):
             log(f"Could not mark IMAP ID {key!r} as \\Seen: {exc}", "WARNING")
 
 
-def fetch_approval_replies(conn, mail, search_criteria="UNSEEN", max_messages=50):
+def fetch_approval_replies(conn, mail, search_criteria="ALL", max_messages=50):
     """
     Fetch approval reply messages without marking them as \\Seen during fetch.
     Returns:
@@ -484,7 +484,7 @@ def evaluate_vote_outcome(cursor, record, po_number, now_utc):
     return new_status, detailed_status
 
 
-def process_replies(search_criteria="UNSEEN"):
+def process_replies(search_criteria="ALL"):
     log("Starting Inbox Reply Processor...")
     imap_server = os.getenv("IMAP_SERVER", "imap.gmail.com")
     email_account = os.getenv("SENDER_EMAIL")
