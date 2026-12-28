@@ -7,7 +7,7 @@
     "dev": "node server.js",
     "start": "node server.js",
     "build": "node --check server.js && node --check db.js && node --check services/report_parser.js",
-    "lint": "node --check server.js && node --check auth_token.js && node --check db.js && node --check services/report_parser.js && node --check routes/core.js && node --check routes/po.js && node --check routes/projects.js && node --check routes/meetings.js && node --check routes/expenditure.js && node --check routes/vendors.js && node --check routes/analysis.js && node --check routes/report_ingestion.js && node --check routes/workflows.js"
+    "lint": "node --check server.js && node --check auth_token.js && node --check db.js && node --check services/report_parser.js && node --check routes/core.js && node --check routes/po.js && node --check routes/projects.js && node --check routes/meetings.js && node --check routes/expenditure.js && node --check routes/vendors.js && node --check routes/analysis.js && node --check routes/report_ingestion.js && node --check routes/workflows.js && node --check scripts/fetch_report_url.mjs && node --check scripts/sync_budget.mjs && node --check scripts/sync_cashbook.mjs && node --check scripts/send_approvals.mjs && node --check scripts/process_replies.mjs"
   },
   "dependencies": {
     "@google/genai": "^3.12.0",
@@ -18,7 +18,10 @@
     "ejs": "^7.0.2",
     "express": "^5.3.0",
     "express-session": "^1.19.0",
-    "multer": "^2.5.0"
+    "imapflow": "^2.15.2",
+    "mailparser": "^3.15.16",
+    "multer": "^2.5.0",
+    "nodemailer": "^11.4.1"
   },
   "engines": {
     "node": ">=20"
