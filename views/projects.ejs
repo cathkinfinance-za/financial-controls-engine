@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Projects Management Dashboard</title>
+    <style>
+        :root {
+            --bg-color: #f8f9fa;
+            --border-color: #e9ecef;
+            --text-main: #212529;
+            --text-muted: #6c757d;
+            --primary-blue: #0d6efd;
+            --card-bg: #ffffff;
+            --danger-red: #dc3545;
+        }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; background-color: var(--bg-color); color: var(--text-main); margin: 0; padding: 0; }
+        .app-layout { display: flex; min-height: 100vh; }
+        .sidebar { width: 280px; background: #fff; border-right: 1px solid var(--border-color); padding: 24px 16px; box-sizing: border-box; flex-shrink: 0; }
+        .sidebar-title { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 16px; color: var(--text-muted); }
+        .btn-new-project { display: block; width: 100%; text-align: center; background-color: #212529; color: white; padding: 10px; border-radius: 4px; text-decoration: none; font-weight: 600; margin-bottom: 20px; box-sizing: border-box; font-size: 14px; }
+        .project-list { list-style: none; padding: 0; margin: 0; }
+        .project-item a { display: block; padding: 10px 12px; color: var(--text-main); text-decoration: none; border-radius: 4px; font-size: 14px; margin-bottom: 6px; border: 1px solid transparent; }
+        .project-item.active a { background-color: #e7f5ff; color: var(--primary-blue); font-weight: 600; border-color: #74c0fc; }
+        .main-content { flex-grow: 1; padding: 32px; overflow-y: auto; }
+        .dashboard-container { max-width: 1200px; margin: 0 auto; background-color: var(--card-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 32px; }
+        .control-bar { display: flex; align-items: center; justify-content: space-between; padding-bottom: 20px; border-bottom: 2px solid var(--border-color); margin-bottom: 30px; flex-wrap: wrap; gap: 12px; }
+        .control-buttons { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+        .btn { padding: 8px 16px; border-radius: 4px; font-weight: 500; cursor: pointer; border: 1px solid transparent; font-size: 14px; white-space: nowrap; }
+        .btn-secondary { background-color: #e9ecef; color: var(--text-main); border-color: #ced4da; }
+        .btn-blue { background-color: var(--primary-blue); color: white; }
+        .btn-phase1 { background-color: #212529; color: #fff; }
+        .btn-phase2a { background-color: #0284c7; color: #fff; }
+        .btn-phase2 { background-color: #0d6efd; color: #fff; }
+        .btn-phase3 { background-color: #e2e8f0; color: #1e293b; border: 1px solid #cbd5e1; }
+        .btn-icon-danger, .btn-outline-danger { background: transparent; border: none; color: #adb5bd; cursor: pointer; padding: 6px 10px; font-size: 16px; border-radius: 4px; }
+        .btn-icon-danger:hover, .btn-outline-danger:hover { color: var(--danger-red); background-color: #f8d7da; }
+        .status-badge { font-size: 13px; color: var(--text-muted); background: #f1f3f5; padding: 6px 12px; border-radius: 4px; }
+        .section-header { font-size: 18px; font-weight: 700; margin-bottom: 24px; border-bottom: 1px solid var(--border-color); padding-bottom: 8px; }
+        .form-row { display: grid; grid-template-columns: 240px 1fr; align-items: start; margin-bottom: 20px; }
+        .form-label { font-weight: 600; font-size: 14px; color: var(--text-main); padding-top: 6px; }
+        .form-control { width: 100%; padding: 8px 12px; border: 1px solid var(--border-color); border-radius: 4px; font-size: 14px; box-sizing: border-box; background-color: #fff; }
+        textarea.form-control { min-height: 70px; resize: vertical; }
+        .vendor-card { background-color: #fdfdfd; border: 1px solid var(--border-color); border-radius: 6px; padding: 16px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; }
+        .pdf-icon { width: 32px; height: 38px; background-color: #dc3545; color: white; border-radius: 3px; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: bold; }
+        .table-responsive { width: 100%; overflow-x: auto; margin-top: 12px; margin-bottom: 20px; }
+        table.matrix-table { width: 100%; border-collapse: collapse; }
+        table.matrix-table th, table.matrix-table td { border: 1px solid var(--border-color); padding: 12px 14px; text-align: left; font-size: 14px; vertical-align: middle; }
+        table.matrix-table th { background-color: #f8f9fa; font-weight: 600; color: #495057; }
+        .text-right { text-align: right !important; }
+        .flash-message { padding: 12px 18px; background-color: #d1e7dd; color: #0f5132; border: 1px solid #badbcc; border-radius: 4px; margin-bottom: 20px; }
+    </style>
+</head>
+<body>
+    <%- include('navbar') %>
+
+<div class="app-layout">
+    <div class="sidebar">
+        <a href="/projects" class="btn-new-project">+ New Project</a>
+        <div class="sidebar-title">Projects Directory</div>
+        <ul class="project-list">
+            <% if (all_projects && all_projects.length > 0) { %>
+                <% all_projects.forEach(function(p) { %>
+                <li class="project-item <%= (project && project.id === p.id) ? 'active' : '' %>">
+                    <a href="/projects/<%= p.id %>">
+                        <strong><%= p.project_reference || ('Project #' + p.id) %></strong><br>
+                        <span style="font-size: 12px; color: var(--text-muted);"><%= p.name || 'Untitled Project' %></span>
+                    </a>
+                </li>
+                <% }); %>
+            <% } else { %>
+                <li style="color: var(--text-muted); font-size: 13px;">No projects created yet.</li>
+            <% } %>
+        </ul>
+    </div>
+
+    <div class="main-content">
+        <div class="dashboard-container">
+            <% if (messages && messages.length > 0) { %>
+                <% messages.forEach(function(message) { %>
+                    <div class="flash-message"><%= message %></div>
+                <% }); %>
+            <% } %>
+
+            <div class="control-bar">
+                <h2 style="margin: 0; font-size: 20px;">Project Controls</h2>
+                <div class="control-buttons">
+                    <form id="phase1-form" action="/execute-phase1/<%= project ? project.id : 1 %>" method="POST" style="display:inline;" onsubmit="syncPhase1Text()">
+                        <input type="hidden" name="phase1_prompt_adjustments" id="hidden_phase1_adjustments">
+                        <button type="submit" class="btn btn-phase1" <%= !project ? 'disabled' : '' %>>Phase 1: Formulate Criteria</button>
+                    </form>
+                    <button type="button" id="phase2a-btn" class="btn btn-phase2a" onclick="triggerPhase2aAnalysis()" <%= (!project || !vendors.length) ? 'disabled' : '' %>>Phase 2a: Document Analysis</button>
+                    <form id="phase2b-form" action="/execute-phase2b/<%= project ? project.id : 1 %>" method="POST" style="display:inline;" onsubmit="syncPhase2Text()">
+                        <input type="hidden" name="ai_prompt_adjustments" id="hidden_phase2_adjustments">
+                        <button type="submit" class="btn btn-phase2" <%= (!project || !vendors.length) ? 'disabled' : '' %>>Phase 2b: Evaluate Vendors</button>
+                    </form>
+                    <form action="/generate-recommendation/<%= project ? project.id : 1 %>" method="POST" style="display:inline;">
+                        <button type="submit" class="btn btn-phase3" <%= !project ? 'disabled' : '' %>>Phase 3: Executive Recommendation</button>
+                    </form>
+                    <span class="status-badge">Latest AI Status: <strong><%= (project && project.latest_ai_status) ? project.latest_ai_status : 'Ready' %></strong></span>
+                </div>
+            </div>
+
+            <form id="projectForm" action="<%= project ? ('/update-project/' + project.id) : '/create-project' %>" method="POST">
+                <input type="hidden" name="project_id" value="<%= project ? project.id : '' %>">
+                <div id="deletedItemsContainer"></div>
+
+                <div class="section-header"><%= project ? 'Project Definitions' : 'Create New Project' %></div>
+                <div class="form-row"><label class="form-label">Project Reference</label><input type="text" name="project_reference" class="form-control" value="<%= project ? project.project_reference : '' %>" style="width: 200px;"></div>
+                <div class="form-row"><label class="form-label">Name</label><input type="text" name="name" class="form-control" value="<%= project ? project.name : '' %>" placeholder="Name"></div>
+                <div class="form-row"><label class="form-label">Project Description</label><textarea name="project_description" class="form-control"><%= project ? project.project_description : '' %></textarea></div>
+                <div class="form-row"><label class="form-label">Project Objective</label><textarea name="project_objective" class="form-control"><%= project ? project.project_objective : '' %></textarea></div>
+                <div class="form-row"><label class="form-label">Phase 1 AI Prompt Adjustments</label><textarea class="form-control" id="phase1_prompt_adjustments" name="phase1_prompt_adjustments"><%= project ? project.phase1_prompt_adjustments : '' %></textarea></div>
+                <div class="form-row"><label class="form-label">Phase 2 Prompt Adjustments</label><textarea id="phase2_prompt_adjustments" name="ai_prompt_adjustments" class="form-control"><%= project ? project.ai_prompt_adjustments : '' %></textarea></div>
+                <div class="form-row">
+                    <label class="form-label">Select GL Code</label>
+                    <select name="gl_code" class="form-control">
+                        <option value="" disabled <%= (!project || !project.gl_code) ? 'selected' : '' %>>Select GL Code</option>
+                        <% (gl_records || []).forEach(function(gl) { %>
+                            <option value="<%= gl.gl_code %>" <%= (project && project.gl_code === gl.gl_code) ? 'selected' : '' %>><%= gl.gl_code %> - <%= gl.description %></option>
+                        <% }); %>
+                    </select>
+                </div>
+
+                <div class="form-row">
+                    <label class="form-label">Procurement Options</label>
+                    <div style="width: 100%;">
+                        <% if (vendors && vendors.length > 0) { %>
+                            <% vendors.forEach(function(vendor) { %>
+                            <div class="vendor-card">
+                                <div>
+                                    <strong style="font-size: 16px; display: block; margin-bottom: 6px;"><%= vendor.vendor_name %></strong>
+                                    <span style="font-size: 13px;">Projected Total: <strong>ZAR <%= formatZAR(vendor.projected_5yr_total || 0) %></strong></span>
+                                </div>
+                                <div style="display: flex; align-items: center; gap: 16px;">
+                                    <a href="/view-quote/<%= vendor.id %>" target="_blank" style="display: flex; align-items: center; gap: 8px; text-decoration: none; color: inherit;">
+                                        <div class="pdf-icon">PDF</div>
+                                        <span style="font-size: 12px; color: var(--text-muted); text-decoration: underline;"><%= vendor.quote_filename || 'Quote.pdf' %></span>
+                                    </a>
+                                    <% if (vendor.analysis_sheet_html) { %>
+                                        <a href="/api/v1/view-analysis/<%= vendor.id %>" target="_blank" style="font-size: 13px; font-weight: 600; color: #2563eb; text-decoration: none;">View Analysis</a>
+                                    <% } else { %>
+                                        <span style="font-size: 12px; color: var(--text-muted); font-style: italic;">No analysis sheet</span>
+                                    <% } %>
+                                    <button type="submit" formaction="/delete-vendor/<%= vendor.id %>" formmethod="POST" class="btn-icon-danger" onclick="return confirm('Delete option <%= vendor.vendor_name %>?');">&#128465;</button>
+                                </div>
+                            </div>
+                            <% }); %>
+                        <% } else { %>
+                            <p style="color: var(--text-muted); font-size: 14px;">No procurement quotes uploaded yet.</p>
+                        <% } %>
+                        <button type="button" class="btn btn-secondary" onclick="document.getElementById('uploadModal').style.display='block'" style="margin-top: 8px;" <%= !project ? 'disabled' : '' %>>+ Add Option</button>
+                    </div>
+                </div>
+
+                <% if (project) { %>
+                <div class="section-header" style="margin-top: 40px;">Qualitative & Pricing Criteria Matrix</div>
+                <div class="table-responsive">
+                    <table class="matrix-table">
+                        <thead>
+                            <tr>
+                                <th>Evaluation Criteria</th>
+                                <th>Category</th>
+                                <th class="text-right">Weight (%)</th>
+                                <% vendors.forEach(function(vendor) { %><th class="text-right"><%= vendor.vendor_name %></th><% }); %>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr>
+                                <td><strong>Commercial / Price Evaluation</strong></td>
+                                <td>N/A</td>
+                                <td><input type="text" name="price_weighting" class="form-control text-right" value="<%= project.price_weighting <= 1 ? (project.price_weighting * 100) : (project.price_weighting || 30) %>"></td>
+                                <% vendors.forEach(function(vendor) { %>
+                                    <td class="text-right"><strong><%= Number(vendor.price_score || 0).toFixed(2) %></strong><br><small>ZAR <%= formatZAR(vendor.total_effective_rate || 0) %></small></td>
+                                <% }); %>
+                                <td></td>
+                            </tr>
+                            <% (criteria_list || []).forEach(function(criteria) { %>
+                            <tr>
+                                <td><textarea name="criterion_name_<%= criteria.id %>" class="form-control" rows="2" required><%= criteria.criterion_name %></textarea></td>
+                                <td>Qualitative</td>
+                                <td><input type="text" name="criteria_weight_<%= criteria.id %>" class="form-control text-right" value="<%= criteria.weight_percent %>" required></td>
+                                <% vendors.forEach(function(vendor) {
+                                    const entry = (scores_map[criteria.id] && scores_map[criteria.id][vendor.id]) || {};
+                                %>
+                                    <td class="text-right"><input type="text" name="score_<%= criteria.id %>_<%= vendor.id %>" class="form-control text-right" value="<%= entry.score != null ? entry.score : 0 %>"></td>
+                                <% }); %>
+                                <td><button type="button" class="btn-outline-danger" onclick="trackDelete(this, 'criteria', '<%= criteria.id %>')">&#128465;</button></td>
+                            </tr>
+                            <% }); %>
+                        </tbody>
+                    </table>
+                </div>
+
+                <div style="margin-top: 40px;">
+                    <div class="section-header" style="display: flex; justify-content: space-between; align-items: center;">
+                        <span>Recommendation</span>
+                        <% if (project.executive_recommendation_html) { %>
+                            <a href="/project/<%= project.id %>/executive-recommendation" target="_blank" style="font-size: 13px; font-weight: 600; color: #0d6efd; text-decoration: none;">View Executive Recommendation HTML</a>
+                        <% } %>
+                    </div>
+                    <textarea name="executive_sourcing_recommendation" class="form-control" rows="10" placeholder="Phase 3 recommendation text will appear here after execution..."><%= project.executive_sourcing_recommendation || '' %></textarea>
+                </div>
+                <% } %>
+
+                <div style="margin-top: 30px; text-align: right;">
+                    <button type="submit" class="btn btn-blue"><%= project ? 'Save Project Definitions' : 'Create Project' %></button>
+                    <button type="submit" formaction="/generate-recommendation-html/<%= project ? project.id : 1 %>" formmethod="POST" class="btn btn-phase3" <%= !project ? 'disabled' : '' %>>Generate Recommendation HTML</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<div id="uploadModal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.5); z-index:1000;">
+    <div style="background:white; max-width:500px; margin:100px auto; padding:24px; border-radius:6px;">
+        <h3 style="margin-top:0;">Upload Vendor Quote</h3>
+        <form action="/upload-quote" method="POST" enctype="multipart/form-data">
+            <input type="hidden" name="project_id" value="<%= project ? project.id : 1 %>">
+            <div style="margin-bottom: 16px;">
+                <label style="display:block; margin-bottom: 6px; font-weight:600;">Vendor Name</label>
+                <input type="text" name="vendor_name" class="form-control" required placeholder="e.g. Glovent">
+            </div>
+            <div style="margin-bottom: 20px;">
+                <label style="display:block; margin-bottom: 6px; font-weight:600;">Quote PDF File</label>
+                <input type="file" name="quote_file" accept="application/pdf" class="form-control" required>
+            </div>
+            <div style="text-align:right; gap:8px; display:flex; justify-content:flex-end;">
+                <button type="button" class="btn btn-secondary" onclick="document.getElementById('uploadModal').style.display='none'">Cancel</button>
+                <button type="submit" class="btn btn-blue">Upload PDF</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<script>
+function syncPhase1Text() {
+    document.getElementById('hidden_phase1_adjustments').value = document.getElementById('phase1_prompt_adjustments').value;
+}
+function syncPhase2Text() {
+    document.getElementById('hidden_phase2_adjustments').value = document.getElementById('phase2_prompt_adjustments').value;
+}
+function trackDelete(btn, kind, id) {
+    if (!confirm('Delete this item?')) return;
+    const input = document.createElement('input');
+    input.type = 'hidden';
+    input.name = kind === 'criteria' ? 'deleted_criteria_ids' : 'deleted_item_ids';
+    input.value = id;
+    document.getElementById('deletedItemsContainer').appendChild(input);
+    btn.closest('tr').remove();
+}
+function triggerPhase2aAnalysis() {
+    const projectId = "<%= project ? project.id : 1 %>";
+    fetch(`/api/v1/analyze-documents/${projectId}`, { method: 'POST', headers: { 'Content-Type': 'application/json' } })
+        .then(r => r.json().then(d => ({ ok: r.ok, d })))
+        .then(({ ok, d }) => {
+            if (ok) window.location.reload();
+            else alert(d.error || 'Analysis failed');
+        })
+        .catch(() => alert('Error triggering Phase 2a analysis.'));
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Finance Committee Minutes - Cathkin Estates</title>
+    <style>
+        :root {
+            --bg-color: #f8fafc;
+            --card-bg: #ffffff;
+            --border-color: #e2e8f0;
+            --border-focus: #2563eb;
+            --text-main: #0f172a;
+            --text-muted: #64748b;
+            --text-secondary: #334155;
+            --primary-blue: #2563eb;
+            --primary-blue-hover: #1d4ed8;
+            --secondary-bg: #f1f5f9;
+            --secondary-text: #475569;
+            --secondary-border: #cbd5e1;
+            --secondary-hover: #e2e8f0;
+            --danger-bg: #fef2f2;
+            --danger-text: #dc2626;
+            --danger-border: #fecaca;
+            --danger-hover: #fee2e2;
+            --badge-pending-bg: #fef3c7;
+            --badge-pending-text: #92400e;
+            --badge-progress-bg: #e0f2fe;
+            --badge-progress-text: #0369a1;
+            --badge-completed-bg: #dcfce7;
+            --badge-completed-text: #166534;
+        }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; background-color: var(--bg-color); color: var(--text-main); padding: 40px 20px; margin: 0; line-height: 1.5; }
+        .container { max-width: 1100px; margin: 0 auto; background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 8px; padding: 32px 40px; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05); }
+        h1 { font-size: 22px; font-weight: 600; color: var(--text-main); border-bottom: 1px solid var(--border-color); padding-bottom: 12px; margin-top: 12px; margin-bottom: 24px; }
+        h2 { font-size: 18px; font-weight: 600; color: var(--text-main); margin-top: 40px; border-bottom: 1px solid var(--border-color); padding-bottom: 8px; }
+        h3, h4 { font-size: 15px; font-weight: 600; color: var(--text-main); margin-top: 24px; margin-bottom: 12px; }
+        .form-group { margin-bottom: 18px; }
+        label { display: block; font-weight: 600; font-size: 13px; color: var(--text-secondary); margin-bottom: 6px; }
+        input[type="text"], input[type="date"], input[type="file"], textarea, select { width: 100%; padding: 8px 12px; font-family: inherit; font-size: 13px; color: var(--text-main); background-color: #fff; border: 1px solid var(--secondary-border); border-radius: 6px; box-sizing: border-box; }
+        textarea { resize: vertical; }
+        .action-row { display: flex; gap: 10px; margin-bottom: 10px; align-items: center; }
+        .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; background: var(--primary-blue); color: white; border: 1px solid transparent; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 500; text-decoration: none; }
+        .btn:hover { background: var(--primary-blue-hover); }
+        .btn-secondary { background: var(--secondary-bg); color: var(--secondary-text); border: 1px solid var(--secondary-border); font-size: 13px; padding: 7px 14px; }
+        .btn-danger { background: var(--danger-bg); color: var(--danger-text); border: 1px solid var(--danger-border); border-radius: 6px; cursor: pointer; padding: 6px 10px; font-size: 13px; font-weight: 500; }
+        .meeting-card { border: 1px solid var(--border-color); padding: 24px; border-radius: 8px; margin-top: 20px; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04); display: none; }
+        .meeting-card.active { display: block; }
+        table { width: 100%; border-collapse: separate; border-spacing: 0; margin-top: 12px; border: 1px solid var(--border-color); border-radius: 6px; overflow: hidden; table-layout: fixed; }
+        th, td { border-bottom: 1px solid var(--border-color); padding: 10px 12px; font-size: 13px; text-align: left; vertical-align: middle; word-wrap: break-word; }
+        th { background: var(--bg-color); color: var(--secondary-text); font-weight: 600; }
+        .action-btns { display: flex; gap: 6px; align-items: center; }
+        .status-badge { display: inline-block; padding: 3px 10px; border-radius: 9999px; font-size: 12px; font-weight: 500; background-color: var(--badge-pending-bg); color: var(--badge-pending-text); }
+        .status-badge.in-progress { background-color: var(--badge-progress-bg); color: var(--badge-progress-text); }
+        .status-badge.completed { background-color: var(--badge-completed-bg); color: var(--badge-completed-text); }
+        .back-link { display: inline-flex; align-items: center; gap: 6px; color: var(--primary-blue); background: #eff6ff; border: 1px solid #dbeafe; padding: 6px 12px; border-radius: 6px; text-decoration: none; font-size: 13px; font-weight: 500; margin-bottom: 20px; }
+        .attachment-list { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 16px 0; padding: 0; list-style: none; }
+        .attachment-chip { display: flex; align-items: center; justify-content: space-between; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 12px; gap: 12px; }
+        .btn-remove-att { display: inline-flex; align-items: center; gap: 4px; background: #fef2f2; color: #dc2626; border: 1px solid #fecaca; border-radius: 4px; padding: 4px 8px; font-size: 12px; font-weight: 500; cursor: pointer; }
+        @media print { .back-link, form, select, .btn, hr { display: none !important; } .meeting-card { display: none !important; border: none; box-shadow: none; padding: 0; margin: 0; } .meeting-card.active { display: block !important; } }
+    </style>
+</head>
+<body>
+    <%- include('navbar') %>
+    <div class="container">
+        <a href="/" class="back-link">← Back to Dashboard</a>
+        <h1>Cathkin Estates HOA <%= current_type %> Meeting Minutes</h1>
+
+        <h2>Previous Meeting Records</h2>
+        <% if (meetings && meetings.length > 0) { %>
+            <div class="form-group" style="margin-top: 16px;">
+                <label for="meeting-select">Select Meeting Date:</label>
+                <select id="meeting-select" onchange="showSelectedMeeting(this.value)">
+                    <option value="">-- Select a Meeting Date --</option>
+                    <% meetings.forEach(function(m) { %>
+                        <option value="meeting-<%= m.id %>">Meeting Date: <%= m.meeting_date %> (Chair: <%= m.chairperson %>)</option>
+                    <% }); %>
+                </select>
+            </div>
+
+            <% meetings.forEach(function(m) { %>
+            <div id="meeting-<%= m.id %>" class="meeting-card">
+                <div id="view-mode-<%= m.id %>">
+                    <div style="display: flex; justify-content: space-between; font-weight: 600; font-size: 14px; color: var(--text-secondary); margin-bottom: 12px;">
+                        <span>Date: <%= m.meeting_date %></span>
+                        <span>Chair: <%= m.chairperson %></span>
+                    </div>
+                    <p style="margin: 6px 0; font-size: 14px;"><strong>Attendees:</strong> <%= m.attendees %></p>
+                    <% if (m.apologies) { %><p style="margin: 6px 0; font-size: 14px;"><strong>Apologies:</strong> <%= m.apologies %></p><% } %>
+
+                    <div class="form-group">
+                        <label>Current Attachments</label>
+                        <% if (m.attachments && m.attachments.length > 0) { %>
+                            <ul class="attachment-list">
+                                <% m.attachments.forEach(function(att) { %>
+                                <li class="attachment-chip">
+                                    <div>
+                                        <span>📎</span>
+                                        <a href="/download_attachment/<%= att.id %>" target="_blank" style="color: var(--primary-blue); text-decoration: none;"><%= att.filename %></a>
+                                    </div>
+                                </li>
+                                <% }); %>
+                            </ul>
+                        <% } else { %>
+                            <p style="color: var(--text-muted); font-size: 13px; margin-bottom: 12px;">No attachments uploaded.</p>
+                        <% } %>
+                    </div>
+
+                    <p style="margin: 12px 0 6px 0; font-size: 13px; font-weight: 600; color: var(--text-muted); text-transform: uppercase;">Summary Notes</p>
+                    <div style="white-space: pre-line; background: var(--bg-color); border: 1px solid var(--border-color); padding: 14px; border-radius: 6px; font-size: 14px; color: var(--text-secondary); line-height: 1.6;"><%= m.notes_summary %></div>
+                    <button type="button" class="btn btn-secondary" style="margin-top: 16px;" onclick="toggleEditMode('<%= m.id %>', true)">✏️ Edit Meeting Record</button>
+                    <button type="button" class="btn" onclick="printMeeting('meeting-<%= m.id %>')">🖨️ Export to PDF</button>
+                    <form method="POST" action="/delete_meeting" style="margin: 0; display: inline;" onsubmit="return confirm('Are you sure you want to delete this meeting?');">
+                        <input type="hidden" name="meeting_id" value="<%= m.id %>">
+                        <input type="hidden" name="meeting_type" value="<%= current_type %>">
+                        <button type="submit" class="btn btn-danger">🗑️ Delete Meeting</button>
+                    </form>
+                </div>
+
+                <div id="edit-mode-<%= m.id %>" style="display: none;">
+                    <form method="POST" action="/update_meeting_minutes" enctype="multipart/form-data">
+                        <input type="hidden" name="meeting_id" value="<%= m.id %>">
+                        <input type="hidden" name="meeting_type" value="<%= current_type %>">
+                        <div style="display: flex; gap: 15px;">
+                            <div class="form-group" style="flex: 1;">
+                                <label>Meeting Date</label>
+                                <input type="date" name="meeting_date" value="<%= m.meeting_date %>" required>
+                            </div>
+                            <div class="form-group" style="flex: 1;">
+                                <label>Chairperson</label>
+                                <input type="text" name="chairperson" value="<%= m.chairperson %>" required>
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label>Attendees</label>
+                            <input type="text" name="attendees" value="<%= m.attendees %>" required>
+                        </div>
+                        <div class="form-group">
+                            <label>Apologies</label>
+                            <input type="text" name="apologies" value="<%= m.apologies || '' %>">
+                        </div>
+                        <div class="form-group">
+                            <label>Current Attachments</label>
+                            <% if (m.attachments && m.attachments.length > 0) { %>
+                                <ul class="attachment-list">
+                                    <% m.attachments.forEach(function(att) { %>
+                                    <li class="attachment-chip">
+                                        <span>📎 <a href="/download_attachment/<%= att.id %>" target="_blank" style="color: var(--primary-blue); text-decoration: none;"><%= att.filename %></a></span>
+                                        <input type="hidden" name="existing_attachment_id[]" value="<%= att.id %>">
+                                        <button type="button" class="btn-remove-att" onclick="markAttachmentForDeletion(this)">✕ Remove</button>
+                                    </li>
+                                    <% }); %>
+                                </ul>
+                            <% } %>
+                            <label>Add More Attachments</label>
+                            <input type="file" name="attachments" multiple>
+                        </div>
+                        <div class="form-group">
+                            <label>Agenda & Key Notes</label>
+                            <textarea name="notes_summary" rows="8" required><%= m.notes_summary %></textarea>
+                        </div>
+                        <h4 style="border-bottom: 1px solid var(--border-color); padding-bottom: 6px;">Manage Action Items</h4>
+                        <div id="edit-action-items-container-<%= m.id %>">
+                            <% (m.action_items || []).forEach(function(act) { %>
+                                <div class="action-row" style="margin-bottom: 8px;">
+                                    <input type="hidden" name="existing_action_id[]" value="<%= act.id %>">
+                                    <input type="text" name="existing_action_description[]" value="<%= act.action_description %>" placeholder="Task Description" style="flex: 2;" required>
+                                    <input type="text" name="existing_responsible_person[]" value="<%= act.responsible_person %>" placeholder="Responsible" style="flex: 1;" required>
+                                    <input type="date" name="existing_target_date[]" value="<%= act.target_date || '' %>" style="flex: 1;">
+                                    <button type="button" class="btn btn-danger" onclick="markActionForDeletion(this)">✕</button>
+                                </div>
+                            <% }); %>
+                        </div>
+                        <button type="button" class="btn btn-secondary" style="margin-top: 8px;" onclick="addEditActionRow('<%= m.id %>')">+ Add New Action Item</button>
+                        <div style="display: flex; gap: 10px; margin-top: 20px;">
+                            <button type="submit" class="btn">Save Changes</button>
+                            <button type="button" class="btn btn-secondary" onclick="toggleEditMode('<%= m.id %>', false)">Cancel</button>
+                        </div>
+                    </form>
+                </div>
+
+                <hr style="margin: 24px 0 16px 0; border: none; border-top: 1px solid var(--border-color);">
+                <div style="font-size: 15px; font-weight: 600; color: var(--text-main); margin-bottom: 8px;">Action Items & Matters Arising</div>
+
+                <% if (m.action_items && m.action_items.length > 0) { %>
+                <table>
+                    <thead>
+                        <tr>
+                            <th style="width: 38%;">Action Description</th>
+                            <th style="width: 10%;">Responsible</th>
+                            <th style="width: 12%;">Target Date</th>
+                            <th style="width: 12%;">Status</th>
+                            <th style="width: 15%;">Progress / Notes</th>
+                            <th style="width: 13%;">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <% m.action_items.forEach(function(act) {
+                            const statusClass = act.status === 'Completed' ? 'completed' : (act.status === 'In Progress' ? 'in-progress' : '');
+                        %>
+                        <tr id="action-row-view-<%= act.id %>">
+                            <td <% if (act.status === 'Completed') { %>style="text-decoration: line-through; color: var(--text-muted);"<% } %>><%= act.action_description %></td>
+                            <td><%= act.responsible_person %></td>
+                            <td><%= act.target_date || '' %></td>
+                            <td><span class="status-badge <%= statusClass %>"><%= act.status || 'Pending' %></span></td>
+                            <td><%= act.action_notes || '' %></td>
+                            <td>
+                                <div class="action-btns">
+                                    <button type="button" class="btn btn-secondary" style="padding: 4px 8px; font-size: 12px;" onclick="toggleActionItemEdit('<%= act.id %>', true)">✏️ Edit</button>
+                                    <form method="POST" action="/delete_action_item" style="display: inline;" onsubmit="return confirm('Delete this action item?');">
+                                        <input type="hidden" name="action_id" value="<%= act.id %>">
+                                        <button type="submit" class="btn btn-danger" style="padding: 4px 8px; font-size: 12px;">✕</button>
+                                    </form>
+                                </div>
+                            </td>
+                        </tr>
+                        <tr id="action-row-edit-<%= act.id %>" style="display: none; background: var(--bg-color);">
+                            <td colspan="6" style="padding: 0;">
+                                <form method="POST" action="/update_action_item" style="margin: 0;">
+                                    <input type="hidden" name="action_id" value="<%= act.id %>">
+                                    <div style="display: table; width: 100%; table-layout: fixed;">
+                                        <div style="display: table-cell; width: 38%; padding: 10px 12px;"><input type="text" name="action_description" value="<%= act.action_description %>" required></div>
+                                        <div style="display: table-cell; width: 10%; padding: 10px 12px;"><input type="text" name="responsible_person" value="<%= act.responsible_person %>" required></div>
+                                        <div style="display: table-cell; width: 12%; padding: 10px 12px;"><input type="date" name="target_date" value="<%= act.target_date || '' %>"></div>
+                                        <div style="display: table-cell; width: 12%; padding: 10px 12px;">
+                                            <select name="status">
+                                                <option value="Pending" <%= act.status === 'Pending' ? 'selected' : '' %>>Pending</option>
+                                                <option value="In Progress" <%= act.status === 'In Progress' ? 'selected' : '' %>>In Progress</option>
+                                                <option value="Completed" <%= act.status === 'Completed' ? 'selected' : '' %>>Completed</option>
+                                            </select>
+                                        </div>
+                                        <div style="display: table-cell; width: 15%; padding: 10px 12px;"><input type="text" name="action_notes" value="<%= act.action_notes || '' %>" placeholder="Add progress notes..."></div>
+                                        <div style="display: table-cell; width: 13%; padding: 10px 12px;">
+                                            <div class="action-btns">
+                                                <button type="submit" class="btn" style="padding: 4px 8px; font-size: 12px;">Save</button>
+                                                <button type="button" class="btn btn-secondary" style="padding: 4px 8px; font-size: 12px;" onclick="toggleActionItemEdit('<%= act.id %>', false)">Cancel</button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </form>
+                            </td>
+                        </tr>
+                        <% }); %>
+                    </tbody>
+                </table>
+                <% } else { %>
+                    <p style="color: var(--text-muted); font-size: 13px; margin-top: 8px;">No action items recorded for this meeting.</p>
+                <% } %>
+            </div>
+            <% }); %>
+        <% } else { %>
+            <p style="color: var(--text-muted); margin-top: 12px;">No meeting minutes recorded yet.</p>
+        <% } %>
+    </div>
+
+    <div class="container" style="margin-top: 24px;">
+        <h2>Capture New Meeting</h2>
+        <form method="POST" action="/minutes" enctype="multipart/form-data">
+            <input type="hidden" name="meeting_type" value="<%= current_type %>">
+            <div style="display: flex; gap: 15px;">
+                <div class="form-group" style="flex: 1;">
+                    <label>Meeting Date</label>
+                    <input type="date" name="meeting_date" required>
+                </div>
+                <div class="form-group" style="flex: 1;">
+                    <label>Chairperson</label>
+                    <input type="text" name="chairperson" placeholder="e.g. Finance Chair" required>
+                </div>
+            </div>
+            <div class="form-group">
+                <label>Attendees</label>
+                <input type="text" name="attendees" placeholder="Comma-separated names" required>
+            </div>
+            <div class="form-group">
+                <label>Apologies</label>
+                <input type="text" name="apologies" placeholder="Absent members">
+            </div>
+            <div class="form-group">
+                <label>Attach Document (PDF, Image, etc.)</label>
+                <input type="file" name="attachments" multiple>
+            </div>
+            <div class="form-group">
+                <label>Agenda & Key Notes</label>
+                <textarea name="notes_summary" rows="4" required placeholder="1. Eskom Recovery, 2. Review of Action Items & Matters Arising, 3. Over-Budget Expenditure"></textarea>
+            </div>
+            <h3>Action Items</h3>
+            <div id="action-items-container">
+                <div class="action-row">
+                    <input type="text" name="action_description[]" placeholder="Task Description" style="flex: 2;">
+                    <input type="text" name="responsible_person[]" placeholder="Responsible" style="flex: 1;">
+                    <input type="date" name="target_date[]" style="flex: 1;">
+                </div>
+            </div>
+            <button type="button" class="btn btn-secondary" onclick="addActionRow()">+ Add Action Item</button>
+            <div style="margin-top: 24px;">
+                <button type="submit" class="btn">Save Meeting Minutes</button>
+            </div>
+        </form>
+    </div>
+
+    <script>
+        function addActionRow() {
+            const container = document.getElementById('action-items-container');
+            const row = document.createElement('div');
+            row.className = 'action-row';
+            row.innerHTML = `<input type="text" name="action_description[]" placeholder="Task Description" style="flex: 2;"><input type="text" name="responsible_person[]" placeholder="Responsible" style="flex: 1;"><input type="date" name="target_date[]" style="flex: 1;"><button type="button" class="btn btn-danger" onclick="this.parentElement.remove()">✕</button>`;
+            container.appendChild(row);
+        }
+        function addEditActionRow(meetingId) {
+            const container = document.getElementById(`edit-action-items-container-${meetingId}`);
+            if (!container) return;
+            const row = document.createElement('div');
+            row.className = 'action-row';
+            row.style.marginBottom = '8px';
+            row.innerHTML = `<input type="hidden" name="existing_action_id[]" value=""><input type="text" name="existing_action_description[]" placeholder="Task Description" style="flex: 2;" required><input type="text" name="existing_responsible_person[]" placeholder="Responsible" style="flex: 1;" required><input type="date" name="existing_target_date[]" style="flex: 1;"><button type="button" class="btn btn-danger" onclick="markActionForDeletion(this)">✕</button>`;
+            container.appendChild(row);
+        }
+        function markActionForDeletion(button) {
+            const row = button.parentElement;
+            const input = row.querySelector('input[name="existing_action_id[]"]');
+            if (input && input.value) {
+                const del = document.createElement('input');
+                del.type = 'hidden'; del.name = 'delete_action_id[]'; del.value = input.value;
+                row.parentElement.appendChild(del);
+            }
+            row.remove();
+        }
+        function markAttachmentForDeletion(button) {
+            const chip = button.closest('.attachment-chip');
+            const input = chip.querySelector('input[name="existing_attachment_id[]"]');
+            if (input && input.value) {
+                const del = document.createElement('input');
+                del.type = 'hidden'; del.name = 'delete_attachment_id[]'; del.value = input.value;
+                chip.parentElement.appendChild(del);
+            }
+            chip.remove();
+        }
+        function showSelectedMeeting(meetingId) {
+            document.querySelectorAll('.meeting-card').forEach(c => c.classList.remove('active'));
+            if (meetingId) {
+                const el = document.getElementById(meetingId);
+                if (el) el.classList.add('active');
+            }
+        }
+        function toggleEditMode(id, isEditing) {
+            document.getElementById(`view-mode-${id}`).style.display = isEditing ? 'none' : 'block';
+            document.getElementById(`edit-mode-${id}`).style.display = isEditing ? 'block' : 'none';
+        }
+        function toggleActionItemEdit(id, isEditing) {
+            document.getElementById(`action-row-view-${id}`).style.display = isEditing ? 'none' : 'table-row';
+            document.getElementById(`action-row-edit-${id}`).style.display = isEditing ? 'table-row' : 'none';
+        }
+        function printMeeting(cardId) {
+            document.querySelectorAll('.meeting-card').forEach(c => {
+                if (c.id === cardId) c.classList.add('active');
+                else c.style.display = 'none';
+            });
+            window.print();
+            setTimeout(() => window.location.reload(), 500);
+        }
+    </script>
+</body>
+</html>

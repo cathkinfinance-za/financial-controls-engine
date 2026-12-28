@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Delegation of Financial Authority & Compliance Engine Guide - Cathkin Estates</title>
+    <style>
+        :root {
+            --bg-color: #f8f9fa;
+            --border-color: #e9ecef;
+            --text-main: #212529;
+            --text-muted: #6c757d;
+            --primary-blue: #0d6efd;
+            --card-bg: #ffffff;
+            --danger-red: #dc3545;
+            --success-green: #198754;
+            --warning-yellow: #ffc107;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            background-color: var(--bg-color);
+            color: var(--text-main);
+            margin: 0;
+            padding: 40px;
+            line-height: 1.6;
+        }
+        .dashboard-container {
+            max-width: 1100px;
+            margin: 0 auto;
+            background-color: var(--card-bg);
+            border: 1px solid var(--border-color);
+            border-radius: 6px;
+            padding: 40px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.02);
+        }
+        h1 { font-size: 24px; color: var(--text-main); margin-bottom: 20px; border-bottom: 2px solid var(--border-color); padding-bottom: 10px; }
+        h2 { font-size: 18px; margin-top: 30px; margin-bottom: 15px; color: var(--primary-blue); }
+        h3 { font-size: 16px; margin-top: 20px; }
+        p { margin-bottom: 15px; }
+        ul { margin-bottom: 15px; padding-left: 20px; }
+        li { margin-bottom: 8px; }
+        table { width: 100%; border-collapse: collapse; margin: 20px 0; }
+        th, td { border: 1px solid var(--border-color); padding: 8px; text-align: left; font-size: 13px; }
+        th { background-color: #f8f9fa; font-weight: 600; }
+        input[type="text"], input[type="number"], textarea { width: 100%; padding: 6px; border: 1px solid var(--border-color); border-radius: 4px; box-sizing: border-box; font-size: 12px; }
+        .btn { background: var(--primary-blue); color: white; border: none; padding: 8px 14px; border-radius: 4px; cursor: pointer; font-weight: 600; text-decoration: none; display: inline-block; font-size: 13px; }
+        .btn-secondary { background: #6c757d; font-size: 12px; padding: 5px 10px; }
+        .btn-danger { background: var(--danger-red); }
+        .highlight { background-color: #f1f3f5; padding: 15px; border-radius: 4px; border-left: 4px solid var(--primary-blue); margin: 15px 0; }
+        .code-box { background-color: #212529; color: #f8f9fa; padding: 12px; border-radius: 4px; font-family: monospace; font-size: 13px; margin: 10px 0; }
+    </style>
+</head>
+<body>
+    <%- include('navbar') %>
+    <div class="dashboard-container">
+        <h1>DELEGATION OF FINANCIAL AUTHORITY & APPROVAL MATRIX -- DRAFT</h1>
+        
+        <div class="highlight">
+            <strong>Compliance Status Engine Guide</strong><br>
+            <em>Function: Programmatic Evaluation of Financial Authority Limits & Multi-Stage Compliance Workflows</em><br>
+            This document translates the automated financial controls engine into sequential business rules. The engine evaluates purchase orders through multi-phase quality gates, executes AI compliance audits, routes structured email dispatches based on permissions, and continuously scans inbox replies to update the database state in real time.
+        </div>
+        
+        <h2>1. Purpose and Scope</h2>
+        <p>This document establishes the formal framework, financial thresholds, and authorization parameters for the expenditure of funds within the Cathkin Estates Homeowners Association. It applies to all elected Directors, Portfolio Committee Members, the Finance Committee, the Estate Manager, and the appointed Managing Agent (GEMS).</p>
+        
+        <h2>2. Schedule of Financial Authorities</h2>
+        <p>The authorization parameters, review structures, and compliance requirements governing operational and capital outlays are structured via the system's <code>approval_matrix</code> table:</p>
+
+        <div id="matrix-view-mode">
+            <div style="display: flex; justify-content: flex-end; margin-bottom: 10px;">
+                <button type="button" class="btn btn-secondary" onclick="toggleMatrixEditMode(true)">✏️ Edit Authority Matrix</button>
+            </div>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Matrix Category</th>
+                        <th>Description</th>
+                        <th>Min Value (ZAR)</th>
+                        <th>Max Value (ZAR)</th>
+                        <th>Reviewer Roles</th>
+                        <th>Quotes Required</th>
+                        <th>Approver Roles</th>
+                        <th>Applicable Controls</th>
+                        <th>Compliance Audit Requirement**</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <% if (matrix_rows && matrix_rows.length > 0) { %>
+                        <% matrix_rows.forEach(function(row) { %>
+                        <tr>
+                            <td><strong><%= row.matrix_category %></strong></td>
+                            <td><%= row.description %></td>
+                            <td>R<%= row.min_value !== null && row.min_value !== undefined ? formatZAR(row.min_value) : '0.00' %></td>
+                            <td><%= row.max_value !== null && row.max_value !== undefined ? 'R' + formatZAR(row.max_value) : 'Unlimited' %></td>
+                            <td><%= row.reviewer_roles || 'N/A' %></td>
+                            <td><%= row.quotes_required ?? 'N/A' %></td>
+                            <td><%= row.approver_roles || 'N/A' %></td>
+                            <td><%= row.applicable_controls || 'N/A' %></td>
+                            <td><%= row.compliance_audit_requirement || 'N/A' %></td>
+                        </tr>
+                        <% }); %>
+                    <% } else { %>
+                        <tr>
+                            <td colspan="9" style="text-align: center; color: #6c757d;">No approval matrix records found in database.</td>
+                        </tr>
+                    <% } %>
+                </tbody>
+            </table>
+        </div>
+
+        <div id="matrix-edit-mode" style="display: none;">
+            <form method="POST" action="/update_authority_matrix">
+                <table>
+                    <thead>
+                        <tr>
+                            <th style="width: 13%;">Category</th>
+                            <th style="width: 15%;">Description</th>
+                            <th style="width: 8%;">Min (ZAR)</th>
+                            <th style="width: 8%;">Max (ZAR)</th>
+                            <th style="width: 11%;">Reviewers</th>
+                            <th style="width: 6%;">Quotes</th>
+                            <th style="width: 11%;">Approvers</th>
+                            <th style="width: 12%;">Controls</th>
+                            <th style="width: 12%;">Audit Req.</th>
+                            <th style="width: 4%;">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody id="matrix-edit-tbody">
+                        <% if (matrix_rows) { %>
+                            <% matrix_rows.forEach(function(row) { %>
+                            <tr>
+                                <input type="hidden" name="existing_matrix_id[]" value="<%= row.id %>">
+                                <td><textarea name="existing_matrix_category[]" required><%= row.matrix_category %></textarea></td>
+                                <td><textarea name="existing_description[]"><%= row.description || '' %></textarea></td>
+                                <td><input type="number" step="0.01" name="existing_min_value[]" value="<%= row.min_value !== null && row.min_value !== undefined ? row.min_value : '' %>"></td>
+                                <td><input type="number" step="0.01" name="existing_max_value[]" value="<%= row.max_value !== null && row.max_value !== undefined ? row.max_value : '' %>" placeholder="Unlim"></td>
+                                <td><textarea name="existing_reviewer_roles[]"><%= row.reviewer_roles || '' %></textarea></td>
+                                <td><input type="number" name="existing_quotes_required[]" value="<%= row.quotes_required ?? '' %>"></td>
+                                <td><textarea name="existing_approver_roles[]"><%= row.approver_roles || '' %></textarea></td>
+                                <td><textarea name="existing_applicable_controls[]"><%= row.applicable_controls || '' %></textarea></td>
+                                <td><textarea name="existing_compliance_audit_requirement[]"><%= row.compliance_audit_requirement || '' %></textarea></td>
+                                <td><button type="button" class="btn btn-danger btn-secondary" onclick="markMatrixRowForDeletion(this)">✕</button></td>
+                            </tr>
+                            <% }); %>
+                        <% } %>
+                    </tbody>
+                </table>
+
+                <button type="button" class="btn btn-secondary" style="margin-top: 10px;" onclick="addMatrixRow()">+ Add Tier Row</button>
+
+                <div style="display: flex; gap: 10px; margin-top: 20px;">
+                    <button type="submit" class="btn">Save Matrix Changes</button>
+                    <button type="button" class="btn btn-secondary" onclick="toggleMatrixEditMode(false)">Cancel</button>
+                </div>
+            </form>
+        </div>
+
+        <ul>
+            <li>*Chair Approval: If the Chair does not respond within 6 hours, an automated follow-up notification will be dispatched to all Board members.</li>
+            <li>**Baseline Requirement for All Tiers, excluding Low Value Operational: Digital (email) sign-off captured automatically via the system workflow per the approval routing rules defined in this Matrix.</li>
+            <li>All requests for approval are automatically copied to all Board members, the Finance Committee, the Estate Manager, and Administration.</li>
+        </ul>
+        
+        <h2>3. Core Operational Regulations</h2>
+        <h3>3.1 The Anti-Splitting Directive</h3>
+        <p>Large projects, single procurement orders, or related service invoices may not be split into multiple smaller purchase orders or partial payments to circumvent the threshold limits defined in Section 2. Threshold compliance is determined by the total cumulative cost of the required work or asset procurement.</p>
+        
+        <h3>3.2 Procurement Sourcing Thresholds</h3>
+        <ul>
+            <li><strong>Transactions under R10,000:</strong> A single written quote from an approved, accredited estate vendor.</li>
+            <li><strong>Transactions from R10,001 to R50,000:</strong> A minimum of two independent written quotes must be evaluated.</li>
+            <li><strong>Transactions over R50,000 / Capital Tenders:</strong> A minimum of three independent written quotes accompanied by a detailed comparison (system-generated) must be submitted to the Finance Committee.</li>
+        </ul>
+
+        <h2>4. Automated Workflow & Outbound Email Dispatch Engine</h2>
+        <p>When a Purchase Order is submitted, the approval dispatcher evaluates the PO status and executes automated email dispatch based on the <code>approval_permission</code> designated in the <code>approvers</code> table:</p>
+
+        <h3>4.1 Multi-Stage Dispatch & Recipient Routing</h3>
+        <ul>
+            <li><strong>Stage 1: Submit for Finance Review</strong>
+                <ul>
+                    <li><strong>Primary Recipients ("To"):</strong> All users where <code>approval_permission = 'Finance Review'</code>.</li>
+                    <li><strong>Copied Recipients ("CC"):</strong> All users where <code>approval_permission = 'Estate Manager'</code>.</li>
+                    <li><strong>Required Call-To-Action Text:</strong><br>
+                        <div class="code-box">Please review the purchase order details and reply directly to this message typing either "RECOMMEND FOR APPROVAL" or "RECOMMEND FOR REJECTION".</div>
+                    </li>
+                    <li><strong>Post-Dispatch Status:</strong> Updates <code>submission_status</code> in <code>po_log</code> to <code>Finance Review</code>.</li>
+                </ul>
+            </li>
+            <li><strong>Stage 2: Submit for Approval</strong>
+                <ul>
+                    <li><strong>Primary Recipients ("To"):</strong> All users where <code>approval_permission = 'Approval Authority'</code>.</li>
+                    <li><strong>Copied Recipients ("CC"):</strong> All users where <code>approval_permission = 'Finance Review'</code> AND <code>approval_permission = 'Estate Manager'</code>.</li>
+                    <li><strong>Required Call-To-Action Text:</strong><br>
+                        <div class="code-box">Please review the purchase order details and reply directly to this message typing either "APPROVED" or "REJECTED".</div>
+                    </li>
+                    <li><strong>Post-Dispatch Status:</strong> Updates <code>submission_status</code> in <code>po_log</code> to <code>Sent</code>.</li>
+                </ul>
+            </li>
+        </ul>
+
+        <h2>5. Automated Reply Processing Engine</h2>
+        <table>
+            <thead>
+                <tr>
+                    <th>Inbound Response Keyword</th>
+                    <th>Current PO Status</th>
+                    <th>New Database Status</th>
+                    <th>Control Log Action recorded</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><code>RECOMMEND FOR APPROVAL</code> / <code>RECOMMEND APPROVE</code></td>
+                    <td>Finance Review</td>
+                    <td><strong>Finance Recommended</strong></td>
+                    <td>Finance Review Recommendation</td>
+                </tr>
+                <tr>
+                    <td><code>RECOMMEND FOR REJECTION</code> / <code>RECOMMEND REJECT</code></td>
+                    <td>Finance Review</td>
+                    <td><strong>Finance Rejected</strong></td>
+                    <td>Finance Review Rejection</td>
+                </tr>
+                <tr>
+                    <td><code>APPROVED</code> / <code>APPROVE</code></td>
+                    <td>Sent / Any Active State</td>
+                    <td><strong>Approved</strong></td>
+                    <td>Inbound Approval</td>
+                </tr>
+                <tr>
+                    <td><code>REJECTED</code> / <code>REJECT</code></td>
+                    <td>Sent / Any Active State</td>
+                    <td><strong>Rejected</strong></td>
+                    <td>Inbound Rejection</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <script>
+        function toggleMatrixEditMode(isEditing) {
+            const viewMode = document.getElementById('matrix-view-mode');
+            const editMode = document.getElementById('matrix-edit-mode');
+            viewMode.style.display = isEditing ? 'none' : 'block';
+            editMode.style.display = isEditing ? 'block' : 'none';
+        }
+
+        function addMatrixRow() {
+            const tbody = document.getElementById('matrix-edit-tbody');
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+                <input type="hidden" name="new_matrix_row[]" value="true">
+                <td><input type="text" name="new_matrix_category[]" placeholder="Category" required></td>
+                <td><input type="text" name="new_description[]" placeholder="Description"></td>
+                <td><input type="number" step="0.01" name="new_min_value[]" placeholder="0.00"></td>
+                <td><input type="number" step="0.01" name="new_max_value[]" placeholder="Unlimited"></td>
+                <td><input type="text" name="new_reviewer_roles[]" placeholder="Reviewers"></td>
+                <td><input type="number" name="new_quotes_required[]" placeholder="Quotes"></td>
+                <td><input type="text" name="new_approver_roles[]" placeholder="Approvers"></td>
+                <td><input type="text" name="new_applicable_controls[]" placeholder="Controls"></td>
+                <td><input type="text" name="new_compliance_audit_requirement[]" placeholder="Audit Req"></td>
+                <td><button type="button" class="btn btn-danger btn-secondary" onclick="this.parentElement.parentElement.remove()">✕</button></td>
+            `;
+            tbody.appendChild(tr);
+        }
+
+        function markMatrixRowForDeletion(button) {
+            const row = button.parentElement.parentElement;
+            const matrixIdInput = row.querySelector('input[name="existing_matrix_id[]"]');
+            if (matrixIdInput && matrixIdInput.value) {
+                const deleteInput = document.createElement('input');
+                deleteInput.type = 'hidden';
+                deleteInput.name = 'delete_matrix_id[]';
+                deleteInput.value = matrixIdInput.value;
+                row.parentElement.appendChild(deleteInput);
+            }
+            row.remove();
+        }
+    </script>
+</body>
+</html>

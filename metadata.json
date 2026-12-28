@@ -1,0 +1,7 @@
+{
+  "name": "Cathkin Estates Financial Controls Engine",
+  "description": "Financial controls, purchase order compliance, project tender evaluation, meeting minutes, and expenditure variance dashboard.",
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
