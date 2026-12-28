@@ -4,6 +4,7 @@ import { fileURLToPath } from "url";
 import express from "express";
 import session from "express-session";
 
+import { SESSION_SECRET, verifyAuthToken } from "./auth_token.js";
 import { hasDatabase } from "./db.js";
 import coreRouter from "./routes/core.js";
 import poRouter from "./routes/po.js";
@@ -28,9 +29,22 @@ app.set("views", path.join(__dirname, "views"));
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 
+function readCookie(req, name) {
+  const header = req.headers.cookie || "";
+  for (const part of header.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx === -1) continue;
+    const k = part.slice(0, idx).trim();
+    if (k === name) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return null;
+}
+
 app.use(
   session({
-    secret: process.env.SESSION_SECRET || process.env.FLASK_SECRET_KEY || "cathkin-estates-dev-session",
+    secret: SESSION_SECRET,
     resave: false,
     saveUninitialized: false,
     proxy: true,
@@ -43,6 +57,18 @@ app.use(
   })
 );
 
+app.use((req, res, next) => {
+  if (!req.session?.user_id) {
+    const raw = readCookie(req, "cathkin_auth");
+    const verified = verifyAuthToken(raw);
+    if (verified) {
+      req.session.user_id = verified.user_id;
+      req.session.user_email = verified.user_email || "";
+    }
+  }
+  next();
+});
+
 app.use("/static", express.static(path.join(__dirname, "static")));
 
 // Auth guard mirroring Flask's @app.before_request
@@ -54,6 +80,12 @@ app.use((req, res, next) => {
     req.session?.user_id
   ) {
     return next();
+  }
+  if (req.path.startsWith("/api/") || (req.headers.accept || "").includes("application/json")) {
+    return res.status(401).json({
+      error: "Your session has expired. Please log in again.",
+      loginRequired: true,
+    });
   }
   const nextParam = encodeURIComponent(req.originalUrl || "/");
   return res.redirect(`/login?next=${nextParam}`);
@@ -72,11 +104,17 @@ app.use(reportIngestionRouter);
 app.use(workflowsRouter);
 
 app.use((req, res) => {
+  if (req.path.startsWith("/api/")) {
+    return res.status(404).json({ error: `API endpoint not found: ${req.method} ${req.path}` });
+  }
   res.status(404).send("Not Found");
 });
 
 app.use((err, req, res, next) => {
   console.error("[Server Error]", err);
+  if (req.path.startsWith("/api/")) {
+    return res.status(500).json({ error: err.message || "Internal Server Error" });
+  }
   res.status(500).send("Internal Server Error");
 });
 

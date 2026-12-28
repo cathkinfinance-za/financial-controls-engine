@@ -21,6 +21,21 @@ function formatZAR(num) {
   });
 }
 
+async function parseJsonSafe(resp) {
+  const text = await resp.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    throw new Error(`Server returned an unexpected response (HTTP ${resp.status}).`);
+  }
+  if (resp.status === 401 && data?.loginRequired) {
+    window.location.href = `/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`;
+    throw new Error(data.error || "Session expired. Redirecting to login...");
+  }
+  return data;
+}
+
 function escapeHtml(str) {
   return String(str ?? "")
     .replaceAll("&", "&amp;")
@@ -194,7 +209,7 @@ function initFirebaseGmail() {
         }),
       });
 
-      const data = await resp.json();
+      const data = await parseJsonSafe(resp);
       if (resp.status === 401) {
         cachedAccessToken = null;
         renderAuthState(null);
@@ -316,7 +331,7 @@ async function runPreviewRequest({ reportUrl = "", emailText = "", targetMonth =
       });
     }
 
-    const data = await resp.json();
+    const data = await parseJsonSafe(resp);
     if (!resp.ok) {
       if (data.requiresUploadFallback) {
         showTab("upload");
@@ -513,7 +528,7 @@ function wireManualAndCommitHandlers() {
             reportUrl,
           }),
         });
-        const data = await resp.json();
+        const data = await parseJsonSafe(resp);
         if (!resp.ok) {
           throw new Error(data.error || "Database sync failed.");
         }

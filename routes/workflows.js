@@ -392,6 +392,9 @@ router.post("/api/workflows/:filename/dispatch", async (req, res) => {
         const parsed = JSON.parse(errText);
         if (parsed?.message) msg = parsed.message;
       } catch {}
+      if (dispatchRes.status === 403 && /personal access token|not accessible/i.test(msg)) {
+        msg = `GitHub rejected the token ("${msg}"). Update your GITHUB_TOKEN permissions for ${repo}: for a Fine-grained token, grant Repository "Actions: Read and write" (and "Contents: Read"); for a Classic token, enable the "workflow" scope.`;
+      }
       return res.status(dispatchRes.status).json({ error: msg });
     }
 

@@ -2,6 +2,7 @@ import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import { Router } from "express";
 import { state, formatZAR, hasDatabase, query } from "../db.js";
+import { signAuthPayload } from "../auth_token.js";
 
 const router = Router();
 
@@ -108,6 +109,18 @@ router.post("/login", async (req, res) => {
     if (user) {
       req.session.user_id = user.id;
       req.session.user_email = user.email;
+      const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
+      const token = signAuthPayload({
+        user_id: user.id,
+        user_email: user.email,
+        exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
+      });
+      res.cookie("cathkin_auth", token, {
+        httpOnly: true,
+        sameSite: isHttps ? "none" : "lax",
+        secure: isHttps,
+        maxAge: 7 * 24 * 60 * 60 * 1000,
+      });
       const rawNext = typeof req.query.next === "string" ? req.query.next : "/";
       const nextUrl = rawNext.startsWith("/") && !rawNext.startsWith("//") ? rawNext : "/";
       return req.session.save((saveErr) => {
@@ -136,6 +149,12 @@ router.post("/login", async (req, res) => {
 });
 
 router.get("/logout", (req, res) => {
+  const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
+  res.clearCookie("cathkin_auth", {
+    httpOnly: true,
+    sameSite: isHttps ? "none" : "lax",
+    secure: isHttps,
+  });
   req.session.destroy(() => {
     res.redirect("/login");
   });

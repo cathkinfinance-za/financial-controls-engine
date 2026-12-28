@@ -329,13 +329,34 @@
             return '<span class="badge badge-neutral">' + escapeHtml(conclusion || status) + '</span>';
         }
 
+        async function parseJsonSafe(resp) {
+            const text = await resp.text();
+            let data = null;
+            try {
+                data = text ? JSON.parse(text) : {};
+            } catch {
+                if (resp.url && resp.url.includes('/login')) {
+                    window.location.href = '/login?next=' + encodeURIComponent(window.location.pathname + window.location.search);
+                    throw new Error('Your login session expired. Redirecting to login...');
+                }
+                throw new Error('Server returned an unexpected non-JSON response (HTTP ' + resp.status + ').');
+            }
+            if (resp.status === 401 && data && data.loginRequired) {
+                window.location.href = '/login?next=' + encodeURIComponent(window.location.pathname + window.location.search);
+                throw new Error(data.error || 'Your login session expired. Redirecting to login...');
+            }
+            return data;
+        }
+
         async function refreshWorkflowRuns(filename) {
             const container = document.querySelector('[data-runs-for="' + filename + '"]');
             if (!container) return;
             container.innerHTML = '<div style="font-size:12px; color:var(--text-muted); padding:8px 0;">Loading latest runs from GitHub...</div>';
             try {
-                const resp = await fetch('/api/workflows/' + encodeURIComponent(filename) + '/runs');
-                const data = await resp.json();
+                const resp = await fetch('/api/workflows/' + encodeURIComponent(filename) + '/runs', {
+                    headers: { 'Accept': 'application/json' }
+                });
+                const data = await parseJsonSafe(resp);
                 if (!resp.ok) throw new Error(data.error || 'Failed to load runs');
                 const runs = data.runs || [];
                 if (runs.length === 0) {
@@ -377,8 +398,10 @@
 
                     jobsContainer.innerHTML = '<div class="jobs-panel" style="color:var(--text-muted); font-size:12px;">Loading job steps for run ' + escapeHtml(runId) + '...</div>';
                     try {
-                        const resp = await fetch('/api/workflows/runs/' + encodeURIComponent(runId) + '/jobs');
-                        const data = await resp.json();
+                        const resp = await fetch('/api/workflows/runs/' + encodeURIComponent(runId) + '/jobs', {
+                            headers: { 'Accept': 'application/json' }
+                        });
+                        const data = await parseJsonSafe(resp);
                         if (!resp.ok) throw new Error(data.error || 'Could not load jobs');
                         const jobs = data.jobs || [];
                         if (jobs.length === 0) {
@@ -436,10 +459,10 @@
                     try {
                         const resp = await fetch('/api/workflows/' + encodeURIComponent(filename) + '/dispatch', {
                             method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
+                            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
                             body: JSON.stringify({ inputs: inputs })
                         });
-                        const data = await resp.json();
+                        const data = await parseJsonSafe(resp);
                         if (!resp.ok) throw new Error(data.error || 'Dispatch failed');
                         showToast('success', data.message || 'Workflow triggered.');
                         const firstDrawer = card.querySelector('details.wf-drawer');
