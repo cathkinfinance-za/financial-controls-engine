@@ -3,6 +3,7 @@ import path from "path";
 import { Router } from "express";
 import { GoogleGenAI } from "@google/genai";
 import { state, formatZAR, hasDatabase, query, formatDateInput } from "../db.js";
+import { ensureDecToNovReconciled } from "../services/reconcile_period.js";
 
 function getFirebaseClientConfig() {
   try {
@@ -78,6 +79,7 @@ async function getAllowedMonths() {
 }
 
 router.get("/expenditure_expose", async (req, res) => {
+  const reconcileResult = await ensureDecToNovReconciled();
   const allowed_months = await getAllowedMonths();
   const keys = Object.keys(allowed_months);
   const defaultMonth = keys[0] || "oct_2026";
@@ -86,11 +88,15 @@ router.get("/expenditure_expose", async (req, res) => {
 
   const messages = req.session.flash ? [...req.session.flash] : [];
   req.session.flash = [];
+  if (reconcileResult?.status === "error" && reconcileResult.error) {
+    messages.push({ category: "danger", text: `Period sync check failed: ${reconcileResult.error}` });
+  }
 
   let all_items = [];
   let cachedAnalysis = null;
   let rawAudit = [];
   let report_url = "https://app.weconnectu.co.za";
+  let report_url_label = monthLabel;
 
   if (hasDatabase()) {
     try {
@@ -136,11 +142,35 @@ router.get("/expenditure_expose", async (req, res) => {
         [targetMonth, targetYear]
       );
 
-      const urlRows = await query(
-        "SELECT report_url FROM public.weconnectu_report_logs WHERE report_month = $1",
-        [`${targetYear}-${String(targetMonth).padStart(2, "0")}-01`]
+      const latestUrlRows = await query(
+        `SELECT report_month, report_url
+         FROM public.weconnectu_report_logs
+         WHERE report_url IS NOT NULL
+           AND TRIM(report_url) <> ''
+           AND report_url NOT ILIKE '%airtable.com%'
+         ORDER BY report_month DESC
+         LIMIT 1`
       );
-      if (urlRows[0]?.report_url) report_url = urlRows[0].report_url;
+      if (latestUrlRows[0]?.report_url) {
+        report_url = latestUrlRows[0].report_url;
+        const ldt = new Date(latestUrlRows[0].report_month);
+        if (!Number.isNaN(ldt.getTime())) {
+          report_url_label = `${FULL_MONTHS[ldt.getUTCMonth()]} ${ldt.getUTCFullYear()}`;
+        }
+      } else {
+        const urlRows = await query(
+          `SELECT report_url
+           FROM public.weconnectu_report_logs
+           WHERE report_month = $1
+             AND report_url IS NOT NULL
+             AND TRIM(report_url) <> ''
+             AND report_url NOT ILIKE '%airtable.com%'`,
+          [`${targetYear}-${String(targetMonth).padStart(2, "0")}-01`]
+        );
+        if (urlRows[0]?.report_url) {
+          report_url = urlRows[0].report_url;
+        }
+      }
     } catch (err) {
       messages.push({ category: "danger", text: `Database error: ${err.message}` });
     }
@@ -150,6 +180,13 @@ router.get("/expenditure_expose", async (req, res) => {
       .sort((a, b) => a.gl_code.localeCompare(b.gl_code))
       .map((item) => ({ ...item, selected_month_actual: Number(item[selected_month] || 0) }));
     cachedAnalysis = state.expenditure_ai_cache.get(selected_month) || null;
+    const latestLog =
+      state.weconnectu_report_logs.find((r) => r.report_url && r.report_url.trim()) ||
+      state.weconnectu_report_logs[0];
+    if (latestLog?.report_url) {
+      report_url = latestLog.report_url;
+      report_url_label = latestLog.label || monthLabel;
+    }
   }
 
   const groupedRaw = {};
@@ -277,6 +314,7 @@ router.get("/expenditure_expose", async (req, res) => {
     selected_month,
     allowed_months,
     report_url,
+    report_url_label,
     ai_analysis,
     is_cached,
     grouped_audit,

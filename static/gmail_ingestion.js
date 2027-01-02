@@ -264,12 +264,15 @@ function initFirebaseGmail() {
                     : ""
                 }
               </div>
-              <div>
+              <div style="display:flex; flex-direction:column; gap:6px; align-items:flex-end;">
                 ${
                   hasUrl
                     ? `<button type="button" class="ingest-btn-primary gmail-extract-btn" data-url="${escapeHtml(
                         m.communityReportUrl
-                      )}" data-month="${escapeHtml(periodMonthVal)}">Extract & Preview</button>`
+                      )}" data-month="${escapeHtml(periodMonthVal)}">Extract & Preview</button>
+                      <button type="button" class="ingest-btn-secondary gmail-log-url-btn" data-url="${escapeHtml(
+                        m.communityReportUrl
+                      )}" data-month="${escapeHtml(periodMonthVal)}">Save Link Only</button>`
                     : `<button type="button" class="ingest-btn-secondary gmail-prefill-btn" data-snippet="${escapeHtml(
                         m.snippet
                       )}">Inspect in Paste Tab</button>`
@@ -285,6 +288,30 @@ function initFirebaseGmail() {
           const url = btn.getAttribute("data-url") || "";
           const month = btn.getAttribute("data-month") || "";
           runPreviewRequest({ reportUrl: url, targetMonth: month });
+        });
+      });
+
+      resultsEl.querySelectorAll(".gmail-log-url-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const url = btn.getAttribute("data-url") || "";
+          const month = btn.getAttribute("data-month") || "";
+          btn.disabled = true;
+          btn.textContent = "Saving Link...";
+          setStatus("info", "Updating WeConnectU Source Report link...");
+          try {
+            const r = await fetch("/api/reports/log-url", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ reportUrl: url, targetMonth: month }),
+            });
+            const d = await parseJsonSafe(r);
+            if (!r.ok) throw new Error(d.error || "Could not save report link.");
+            window.location.href = d.redirectUrl || "/expenditure_expose";
+          } catch (err) {
+            setStatus("danger", err.message || "Could not save report link.");
+            btn.disabled = false;
+            btn.textContent = "Save Link Only";
+          }
         });
       });
 

@@ -6,6 +6,7 @@ import session from "express-session";
 
 import { SESSION_SECRET, verifyAuthToken } from "./auth_token.js";
 import { hasDatabase } from "./db.js";
+import { ensureDecToNovReconciled } from "./services/reconcile_period.js";
 import coreRouter from "./routes/core.js";
 import poRouter from "./routes/po.js";
 import projectsRouter from "./routes/projects.js";
@@ -122,4 +123,5 @@ app.listen(PORT, "0.0.0.0", () => {
   console.log(
     `Cathkin Estates Financial Controls Engine running on http://0.0.0.0:${PORT} (${hasDatabase() ? "Neon HTTPS DB mode" : "In-memory fallback mode"})`
   );
+  ensureDecToNovReconciled();
 });

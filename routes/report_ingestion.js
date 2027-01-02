@@ -7,6 +7,7 @@ import {
   extractEmailBodiesFromGmailMessage,
   extractReportLinksFromEmail,
   fetchReportDocument,
+  validateSafeExternalUrl,
   detectHtmlAccessBlock,
   parseHtmlReportDeterministic,
   parseCsvReportDeterministic,
@@ -255,8 +256,13 @@ router.post("/api/reports/preview", upload.single("reportFile"), async (req, res
 
     if (explicitMonth) {
       detectedPeriod = detectReportPeriod(explicitMonth, explicitMonth);
-    } else if (!detectedPeriod) {
-      detectedPeriod = detectReportPeriod(periodHintText);
+    } else if (!detectedPeriod || detectedPeriod.isFallback) {
+      const hintPeriod = periodHintText ? detectReportPeriod(periodHintText, null, { allowFallback: false }) : null;
+      if (hintPeriod) {
+        detectedPeriod = hintPeriod;
+      } else if (!detectedPeriod) {
+        detectedPeriod = detectReportPeriod(periodHintText);
+      }
     }
 
     if (budgetRows.length === 0 && cashbookRows.length === 0) {
@@ -333,7 +339,12 @@ router.post("/api/reports/commit", async (req, res) => {
     let cashbookInserted = 0;
 
     if (hasDatabase()) {
-      // 1. Upsert weconnectu_report_logs (safe with or without UNIQUE constraint on report_month)
+      // 1. Upsert weconnectu_report_logs and clear any misclassified duplicate for the same URL
+      await query(
+        `DELETE FROM public.weconnectu_report_logs
+         WHERE report_url = $1 AND report_month <> $2`,
+        [finalReportUrl, finalPeriod.reportMonthDate]
+      );
       const updatedLog = await query(
         `UPDATE public.weconnectu_report_logs
          SET report_url = $2
@@ -520,6 +531,85 @@ router.post("/api/reports/commit", async (req, res) => {
   } catch (err) {
     console.error("[Report Commit Error]", err);
     return res.status(500).json({ error: `Failed to commit synced data: ${err.message}` });
+  }
+});
+
+router.post("/api/reports/log-url", async (req, res) => {
+  try {
+    const rawUrl = (req.body?.reportUrl || "").trim();
+    const targetMonth = (req.body?.targetMonth || "").trim();
+    if (!rawUrl) {
+      return res.status(400).json({ error: "Report URL is required." });
+    }
+    const safeUrl = await validateSafeExternalUrl(rawUrl);
+    const period = detectReportPeriod(targetMonth, targetMonth);
+    if (!period || !/^[a-z]{3}_\d{4}$/.test(period.monthKey)) {
+      return res.status(400).json({ error: "Could not determine a valid report month." });
+    }
+
+    if (hasDatabase()) {
+      await query(
+        `DELETE FROM public.weconnectu_report_logs
+         WHERE report_url = $1 AND report_month <> $2`,
+        [safeUrl, period.reportMonthDate]
+      );
+      const updatedLog = await query(
+        `UPDATE public.weconnectu_report_logs
+         SET report_url = $2
+         WHERE report_month = $1
+         RETURNING report_month`,
+        [period.reportMonthDate, safeUrl]
+      );
+      if (updatedLog.length === 0) {
+        await query(
+          `INSERT INTO public.weconnectu_report_logs (report_month, report_url)
+           VALUES ($1, $2)`,
+          [period.reportMonthDate, safeUrl]
+        );
+      }
+      try {
+        await query(
+          `INSERT INTO public.automation_logs (timestamp, process_name, message)
+           VALUES (NOW(), $1, $2)`,
+          [
+            "fetch_report_url",
+            `Logged ${period.monthLabel} Community Report URL (${safeUrl})`,
+          ]
+        );
+      } catch (logErr) {
+        console.warn("automation_logs insert skipped:", logErr.message);
+      }
+    } else {
+      state.weconnectu_report_logs = state.weconnectu_report_logs.filter(
+        (r) => !(r.report_url === safeUrl && r.key !== period.monthKey)
+      );
+      const existingLog = state.weconnectu_report_logs.find((r) => r.key === period.monthKey);
+      if (existingLog) {
+        existingLog.report_url = safeUrl;
+      } else {
+        state.weconnectu_report_logs.unshift({
+          key: period.monthKey,
+          label: period.monthLabel,
+          report_url: safeUrl,
+        });
+      }
+    }
+
+    req.session.flash = [
+      {
+        category: "info",
+        text: `Logged ${period.monthLabel} WeConnectU Source Report link.`,
+      },
+    ];
+
+    return res.json({
+      ok: true,
+      period,
+      redirectUrl: `/expenditure_expose?month=${encodeURIComponent(period.monthKey)}`,
+    });
+  } catch (err) {
+    console.error("[Report Log URL Error]", err);
+    return res.status(400).json({ error: err.message || "Could not log report URL." });
   }
 });
 

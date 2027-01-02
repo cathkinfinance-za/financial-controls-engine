@@ -36,7 +36,7 @@ function getAiClient() {
   });
 }
 
-export function buildMonthMeta(year, monthIndex) {
+export function buildMonthMeta(year, monthIndex, isFallback = false) {
   const safeYear = Number(year);
   const safeIdx = Number(monthIndex);
   if (
@@ -61,10 +61,13 @@ export function buildMonthMeta(year, monthIndex) {
     monthLabel,
     reportMonthDate,
     nextMonthDate,
+    isFallback: Boolean(isFallback),
   };
 }
 
-export function detectReportPeriod(text, explicitMonth) {
+export function detectReportPeriod(text, explicitMonth, options = {}) {
+  const { allowFallback = true } = options;
+
   if (explicitMonth && /^\d{4}-\d{2}$/.test(explicitMonth.trim())) {
     const [y, m] = explicitMonth.trim().split("-").map(Number);
     const meta = buildMonthMeta(y, m - 1);
@@ -76,28 +79,90 @@ export function detectReportPeriod(text, explicitMonth) {
     if (idx !== -1) return buildMonthMeta(Number(yStr), idx);
   }
 
-  const haystack = String(text || "");
-  // Match date ranges like "1 November 2026 to 30 November 2026" or "November 2026"
-  const monthNamePattern =
-    /\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\s+(20\d{2})\b/gi;
-  const matches = [...haystack.matchAll(monthNamePattern)];
-  if (matches.length > 0) {
-    const last = matches[matches.length - 1];
-    const idx = MONTH_NAME_TO_INDEX[last[1].toLowerCase()];
-    const year = Number(last[2]);
+  const rawText = String(text || "");
+  const cleanedText = rawText
+    .split(/\r?\n/)
+    .filter(
+      (line) =>
+        !/^\s*(Date|Sent|Printed|Generated|Exported|Run Date|On\s+.+wrote:)\s*[:]/i.test(line) &&
+        !/\bOn\s+\w+,\s+\w+\s+\d{1,2},\s+20\d{2}/i.test(line)
+    )
+    .join("\n")
+    .replace(
+      /\b(?:Date|Sent|Printed|Generated|Exported|Run Date)\s*:\s*[^;\n\r|]{3,80}/gi,
+      " "
+    );
+
+  const monthNamesRegex =
+    "January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec";
+
+  // 1. Explicit date range: "1 November 2026 to 30 November 2026" or "01 Nov 2026 - 30 Nov 2026"
+  const fullRangeMatch = cleanedText.match(
+    new RegExp(
+      `\\b\\d{1,2}(?:st|nd|rd|th)?\\s+(${monthNamesRegex})(?:\\s+(20\\d{2}))?\\s+(?:to|-|–|through|until)\\s+\\d{1,2}(?:st|nd|rd|th)?\\s+(${monthNamesRegex})\\s+(20\\d{2})\\b`,
+      "i"
+    )
+  );
+  if (fullRangeMatch) {
+    const idx = MONTH_NAME_TO_INDEX[fullRangeMatch[3].toLowerCase()];
+    const year = Number(fullRangeMatch[4]);
     const meta = buildMonthMeta(year, idx);
     if (meta) return meta;
   }
 
-  // Fallback YYYY-MM or YYYY/MM
-  const isoMatch = haystack.match(/\b(20\d{2})[-/](0[1-9]|1[0-2])(?:[-/]\d{2})?\b/);
+  // 2. Numeric DD/MM/YYYY or DD-MM-YYYY range: "01/11/2026 to 30/11/2026"
+  const dmyRangeMatch = cleanedText.match(
+    /\b\d{1,2}[/-]\d{1,2}[/-](20\d{2})\s+(?:to|-|–|through|until)\s+\d{1,2}[/-](\d{1,2})[/-](20\d{2})\b/i
+  );
+  if (dmyRangeMatch) {
+    const meta = buildMonthMeta(Number(dmyRangeMatch[3]), Number(dmyRangeMatch[2]) - 1);
+    if (meta) return meta;
+  }
+
+  // 3. ISO YYYY-MM-DD range: "2026-11-01 to 2026-11-30"
+  const isoRangeMatch = cleanedText.match(
+    /\b20\d{2}[/-]\d{1,2}[/-]\d{1,2}\s+(?:to|-|–|through|until)\s+(20\d{2})[/-](0?[1-9]|1[0-2])[/-]\d{1,2}\b/i
+  );
+  if (isoRangeMatch) {
+    const meta = buildMonthMeta(Number(isoRangeMatch[1]), Number(isoRangeMatch[2]) - 1);
+    if (meta) return meta;
+  }
+
+  // 4. Context near "Community Report", "Period", "Month Ended", or "Statement" (lazy scan)
+  const contextMatch = cleanedText.match(
+    new RegExp(
+      `(?:Community Report|For the period|Reporting Period|For the month ended|Month Ended|Period Ending|Period Ended|Period)[^\\n\\r]{0,140}?\\b(${monthNamesRegex})[-\\s,]+(20\\d{2})\\b`,
+      "i"
+    )
+  );
+  if (contextMatch) {
+    const idx = MONTH_NAME_TO_INDEX[contextMatch[1].toLowerCase()];
+    const year = Number(contextMatch[2]);
+    const meta = buildMonthMeta(year, idx);
+    if (meta) return meta;
+  }
+
+  const monthNamePattern = new RegExp(`\\b(${monthNamesRegex})[-\\s,]+(20\\d{2})\\b`, "gi");
+  const matches = [...cleanedText.matchAll(monthNamePattern)];
+  if (matches.length > 0) {
+    const first = matches[0];
+    const idx = MONTH_NAME_TO_INDEX[first[1].toLowerCase()];
+    const year = Number(first[2]);
+    const meta = buildMonthMeta(year, idx);
+    if (meta) return meta;
+  }
+
+  // 6. Fallback YYYY-MM or YYYY/MM
+  const isoMatch = cleanedText.match(/\b(20\d{2})[-/](0[1-9]|1[0-2])(?:[-/]\d{2})?\b/);
   if (isoMatch) {
     return buildMonthMeta(Number(isoMatch[1]), Number(isoMatch[2]) - 1);
   }
 
-  // Default to current UTC month
+  if (!allowFallback) return null;
+
+  // Default to current UTC month only if nothing matched
   const now = new Date();
-  return buildMonthMeta(now.getUTCFullYear(), now.getUTCMonth());
+  return buildMonthMeta(now.getUTCFullYear(), now.getUTCMonth(), true);
 }
 
 export function decodeBase64Url(data) {
@@ -132,26 +197,63 @@ export function extractReportLinksFromEmail({ html = "", text = "", subject = ""
   let communityReportUrl = null;
   let levyRollUrl = null;
   const otherUrls = [];
+  const allCandidateLinks = [];
+
+  const isIgnoredUrl = (url) =>
+    /airtable\.com|facebook\.com|instagram\.com|linkedin\.com|twitter\.com|x\.com|youtube\.com|unsubscribe|mailto:|tel:/i.test(
+      String(url || "")
+    );
+
+  const isBareWeconnectuHome = (url) =>
+    /^https?:\/\/(?:www\.)?weconnectu\.co\.za\/?$/i.test(String(url || "").trim());
 
   if (html) {
     const $ = cheerio.load(html);
     $("a[href]").each((_, el) => {
       const href = ($(el).attr("href") || "").trim();
       const label = $(el).text().replace(/\s+/g, " ").trim();
-      if (!/^https?:\/\//i.test(href)) return;
+      if (!/^https?:\/\//i.test(href) || isIgnoredUrl(href)) return;
 
+      const contextText = $(el)
+        .closest("p, td, th, li, div, tr")
+        .text()
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase();
       const lowerLabel = label.toLowerCase();
-      if (
+      allCandidateLinks.push({ label, lowerLabel, contextText, href });
+
+      if (lowerLabel.includes("levy roll") && !lowerLabel.includes("community report")) {
+        if (!levyRollUrl) levyRollUrl = href;
+      } else if (
         lowerLabel.includes("community report") ||
-        (lowerLabel.includes("click here") && lowerLabel.includes("community"))
+        ((lowerLabel.includes("click here") ||
+          lowerLabel.includes("view") ||
+          lowerLabel.includes("download") ||
+          lowerLabel.includes("report") ||
+          lowerLabel.includes("open")) &&
+          contextText.includes("community report") &&
+          !lowerLabel.includes("levy roll"))
       ) {
         if (!communityReportUrl) communityReportUrl = href;
-      } else if (lowerLabel.includes("levy roll")) {
-        if (!levyRollUrl) levyRollUrl = href;
       } else {
         otherUrls.push({ label, href });
       }
     });
+  }
+
+  // Prefer any HTML anchor pointing to a non-homepage WeConnectU URL if label match missed
+  if (!communityReportUrl) {
+    const weconnectAnchor = allCandidateLinks.find(
+      (item) =>
+        /weconnectu/i.test(item.href) &&
+        !isBareWeconnectuHome(item.href) &&
+        !item.lowerLabel.includes("levy roll") &&
+        !item.lowerLabel.includes("unsubscribe")
+    );
+    if (weconnectAnchor) {
+      communityReportUrl = weconnectAnchor.href;
+    }
   }
 
   const combinedText = `${subject}\n${text}\n${html ? cheerio.load(html).text() : ""}`;
@@ -161,17 +263,34 @@ export function extractReportLinksFromEmail({ html = "", text = "", subject = ""
     const labelThenUrl = combinedText.match(
       /Community Report[^\n]*?[\s:(-]*(https?:\/\/[^\s<>"')]+)/i
     );
-    if (labelThenUrl) {
+    if (labelThenUrl && !isIgnoredUrl(labelThenUrl[1])) {
       communityReportUrl = labelThenUrl[1];
     } else {
       const weconnectMatch = combinedText.match(
         /https?:\/\/[^\s<>"')]*weconnectu[^\s<>"')]+/i
       );
-      if (weconnectMatch) {
+      if (weconnectMatch && !isIgnoredUrl(weconnectMatch[0]) && !isBareWeconnectuHome(weconnectMatch[0])) {
         communityReportUrl = weconnectMatch[0];
       } else {
-        const genericUrl = combinedText.match(/https?:\/\/[^\s<>"')]+/i);
-        if (genericUrl) communityReportUrl = genericUrl[0];
+        const reportAnchor = allCandidateLinks.find(
+          (item) =>
+            !isBareWeconnectuHome(item.href) &&
+            /\b(report|view|download|click here|statement)\b/i.test(item.lowerLabel) &&
+            !item.lowerLabel.includes("levy roll")
+        );
+        if (reportAnchor) {
+          communityReportUrl = reportAnchor.href;
+        } else {
+          const allTextUrls = [...combinedText.matchAll(/https?:\/\/[^\s<>"')]+/gi)]
+            .map((m) => m[0])
+            .filter((u) => !isIgnoredUrl(u) && !isBareWeconnectuHome(u));
+          if (allTextUrls.length > 0) {
+            communityReportUrl = allTextUrls[0];
+          } else if (allCandidateLinks.length > 0) {
+            const firstNonHome = allCandidateLinks.find((l) => !isBareWeconnectuHome(l.href));
+            if (firstNonHome) communityReportUrl = firstNonHome.href;
+          }
+        }
       }
     }
   }
@@ -180,7 +299,7 @@ export function extractReportLinksFromEmail({ html = "", text = "", subject = ""
     const levyMatch = combinedText.match(
       /Levy Roll[^\n]*?[\s:(-]*(https?:\/\/[^\s<>"')]+)/i
     );
-    if (levyMatch) levyRollUrl = levyMatch[1];
+    if (levyMatch && !isIgnoredUrl(levyMatch[1])) levyRollUrl = levyMatch[1];
   }
 
   const period = detectReportPeriod(combinedText);
@@ -664,11 +783,12 @@ export function parseHtmlReportDeterministic(html) {
     }
   });
 
-  const fullText = $("body").text().replace(/\s+/g, " ").trim();
+  const rawBodyText = $("body").text();
+  const fullText = rawBodyText.replace(/\s+/g, " ").trim();
   return {
     budgetRows: [...allBudget.values()],
     cashbookRows: allCashbook,
-    detectedPeriod: detectReportPeriod(fullText),
+    detectedPeriod: detectReportPeriod(rawBodyText),
     extractedText: fullText,
   };
 }

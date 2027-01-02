@@ -89,6 +89,12 @@ async function main() {
 
   console.log(`Found report for ${found.period.monthLabel} (${found.period.reportMonthDate}): ${found.url}`);
 
+  await query(
+    `DELETE FROM public.weconnectu_report_logs
+     WHERE report_url = $1 AND report_month <> $2`,
+    [found.url, found.period.reportMonthDate]
+  );
+
   const updated = await query(
     `UPDATE public.weconnectu_report_logs
      SET report_url = $2
