@@ -23,14 +23,31 @@ function formatZAR(num) {
 
 async function parseJsonSafe(resp) {
   const text = await resp.text();
+  const loginRedirectUrl = `/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`;
+  if (resp.redirected && resp.url && resp.url.includes("/login")) {
+    window.location.href = loginRedirectUrl;
+    throw new Error("Session expired. Redirecting to login...");
+  }
   let data = null;
   try {
     data = text ? JSON.parse(text) : {};
   } catch {
+    const trimmed = String(text || "").trim();
+    if (/<!doctype|<html/i.test(trimmed)) {
+      if (/action=["']\/login["']|<title>[^<]*Login/i.test(trimmed)) {
+        window.location.href = loginRedirectUrl;
+        throw new Error("Session expired. Redirecting to login...");
+      }
+      const titleMatch = trimmed.match(/<title[^>]*>([^<]+)<\/title>/i);
+      const hint = titleMatch ? titleMatch[1].trim() : "HTML response";
+      throw new Error(
+        `Received "${hint}" instead of JSON (HTTP ${resp.status}). Refresh the page and try again.`
+      );
+    }
     throw new Error(`Server returned an unexpected response (HTTP ${resp.status}).`);
   }
   if (resp.status === 401 && data?.loginRequired) {
-    window.location.href = `/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`;
+    window.location.href = loginRedirectUrl;
     throw new Error(data.error || "Session expired. Redirecting to login...");
   }
   return data;
@@ -200,8 +217,10 @@ function initFirebaseGmail() {
     try {
       const resp = await fetch("/api/reports/gmail-scan", {
         method: "POST",
+        credentials: "same-origin",
         headers: {
           "Content-Type": "application/json",
+          Accept: "application/json",
           Authorization: `Bearer ${cachedAccessToken}`,
         },
         body: JSON.stringify({
@@ -301,7 +320,11 @@ function initFirebaseGmail() {
           try {
             const r = await fetch("/api/reports/log-url", {
               method: "POST",
-              headers: { "Content-Type": "application/json" },
+              credentials: "same-origin",
+              headers: {
+                "Content-Type": "application/json",
+                Accept: "application/json",
+              },
               body: JSON.stringify({ reportUrl: url, targetMonth: month }),
             });
             const d = await parseJsonSafe(r);
@@ -348,12 +371,18 @@ async function runPreviewRequest({ reportUrl = "", emailText = "", targetMonth =
       if (reportUrl) formData.append("reportUrl", reportUrl);
       resp = await fetch("/api/reports/preview", {
         method: "POST",
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
         body: formData,
       });
     } else {
       resp = await fetch("/api/reports/preview", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
         body: JSON.stringify({ reportUrl, emailText, targetMonth }),
       });
     }
@@ -362,10 +391,19 @@ async function runPreviewRequest({ reportUrl = "", emailText = "", targetMonth =
     if (!resp.ok) {
       if (data.requiresUploadFallback) {
         showTab("upload");
+        const uploadMonthInput = document.getElementById("ingest-upload-month");
+        if (uploadMonthInput && targetMonth && !uploadMonthInput.value) {
+          uploadMonthInput.value = targetMonth;
+        }
+        const pasteUrlInput = document.getElementById("ingest-report-url");
+        if (pasteUrlInput && (data.resolvedUrl || reportUrl)) {
+          pasteUrlInput.value = data.resolvedUrl || reportUrl;
+        }
         const fallbackUrlNote = document.getElementById("upload-fallback-hint");
-        if (fallbackUrlNote && data.resolvedUrl) {
+        if (fallbackUrlNote && (data.resolvedUrl || reportUrl)) {
+          const linkTarget = data.resolvedUrl || reportUrl;
           fallbackUrlNote.innerHTML = `Open <a href="${escapeHtml(
-            data.resolvedUrl
+            linkTarget
           )}" target="_blank" rel="noopener noreferrer" style="color:var(--accent-blue); font-weight:600;">the Community Report link</a> in a new tab, save it as HTML or PDF, and upload it here.`;
           fallbackUrlNote.style.display = "block";
         }
@@ -548,7 +586,11 @@ function wireManualAndCommitHandlers() {
         const reportUrl = document.getElementById("preview-report-url")?.value?.trim() || "";
         const resp = await fetch("/api/reports/commit", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
           body: JSON.stringify({
             previewId: currentPreviewId,
             targetMonth,

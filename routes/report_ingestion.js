@@ -12,7 +12,18 @@ import {
   parseHtmlReportDeterministic,
   parseCsvReportDeterministic,
   extractWithGeminiFallback,
+  resolveCashbookAllowedTypes,
+  mapCashbookTransactionType,
+  prepareUniqueCashbookRows,
 } from "../services/report_parser.js";
+import {
+  getLatestLoggedPeriod,
+  upsertMonthlySnapshots,
+  compareMonthCodes,
+  isGenericReportUrl,
+  buildFallbackReportUrl,
+  deduplicateBudgetRows,
+} from "../services/budget_snapshots.js";
 
 const router = Router();
 const upload = multer({
@@ -186,7 +197,15 @@ router.post("/api/reports/preview", upload.single("reportFile"), async (req, res
         extractedTextForFallback = parsed.extractedText;
       } else {
         parserMethod = "deterministic-html";
-        const html = file.buffer.toString("utf8");
+        let html = file.buffer.toString("utf8");
+        if (fileName.endsWith(".mhtml") || (/MIME-Version:/i.test(html.slice(0, 600)) && /Content-Type:\s*text\/html/i.test(html))) {
+          const htmlPartMatch = html.match(/Content-Type:\s*text\/html[\s\S]*?\r?\n\r?\n([\s\S]*?)(?:\r?\n--[A-Za-z0-9_=-]+|$)/i);
+          if (htmlPartMatch) {
+            html = htmlPartMatch[1]
+              .replace(/=\r?\n/g, "")
+              .replace(/=([0-9A-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+          }
+        }
         const parsed = parseHtmlReportDeterministic(html);
         budgetRows = parsed.budgetRows;
         cashbookRows = parsed.cashbookRows;
@@ -194,7 +213,19 @@ router.post("/api/reports/preview", upload.single("reportFile"), async (req, res
         extractedTextForFallback = parsed.extractedText;
       }
     } else if (resolvedUrl) {
-      const fetched = await fetchReportDocument(resolvedUrl);
+      let fetched;
+      try {
+        fetched = await fetchReportDocument(resolvedUrl);
+      } catch (fetchErr) {
+        if ([401, 403, 406, 429].includes(fetchErr.statusCode)) {
+          return res.status(422).json({
+            requiresUploadFallback: true,
+            resolvedUrl: fetchErr.finalUrl || resolvedUrl,
+            error: `The report server blocked automated download (HTTP ${fetchErr.statusCode}). Open the report link in your browser, save the loaded page as HTML or PDF, and upload it below.`,
+          });
+        }
+        throw fetchErr;
+      }
       resolvedUrl = fetched.finalUrl;
 
       if (fetched.contentType.includes("application/pdf")) {
@@ -333,18 +364,42 @@ router.post("/api/reports/commit", async (req, res) => {
       return res.status(400).json({ error: "Invalid target report month." });
     }
 
-    const finalReportUrl = (reportUrl || staged.reportUrl || "https://app.weconnectu.co.za").trim();
+    const candidateUrl = (reportUrl || staged.reportUrl || "").trim();
     const monthCol = finalPeriod.monthKey;
+    let finalReportUrl = candidateUrl;
     let budgetUpdated = 0;
     let cashbookInserted = 0;
+    let isLatestOrNewer = true;
 
     if (hasDatabase()) {
-      // 1. Upsert weconnectu_report_logs and clear any misclassified duplicate for the same URL
-      await query(
-        `DELETE FROM public.weconnectu_report_logs
-         WHERE report_url = $1 AND report_month <> $2`,
-        [finalReportUrl, finalPeriod.reportMonthDate]
+      const latestPeriod = await getLatestLoggedPeriod(query);
+      isLatestOrNewer = !latestPeriod || compareMonthCodes(monthCol, latestPeriod.monthCode) >= 0;
+
+      // 1. Upsert weconnectu_report_logs while preserving any existing real per-month URL
+      const existingMonthRows = await query(
+        `SELECT report_url
+         FROM public.weconnectu_report_logs
+         WHERE report_month = $1
+         LIMIT 1`,
+        [finalPeriod.reportMonthDate]
       );
+      const existingMonthUrl = existingMonthRows[0]?.report_url
+        ? String(existingMonthRows[0].report_url).trim()
+        : "";
+
+      if (isGenericReportUrl(finalReportUrl)) {
+        finalReportUrl =
+          existingMonthUrl && !isGenericReportUrl(existingMonthUrl)
+            ? existingMonthUrl
+            : buildFallbackReportUrl(monthCol);
+      } else {
+        await query(
+          `DELETE FROM public.weconnectu_report_logs
+           WHERE report_url = $1 AND report_month <> $2`,
+          [finalReportUrl, finalPeriod.reportMonthDate]
+        );
+      }
+
       const updatedLog = await query(
         `UPDATE public.weconnectu_report_logs
          SET report_url = $2
@@ -360,47 +415,81 @@ router.post("/api/reports/commit", async (req, res) => {
         );
       }
 
-      // 2. Sync master_budget (ensure dynamic monthly column exists)
+      // 2. Sync per-month snapshot + master_budget (ensure dynamic monthly column exists)
       if (staged.budgetRows.length > 0) {
+        const cleanBudgetRows = deduplicateBudgetRows(staged.budgetRows);
+
+        await upsertMonthlySnapshots(query, {
+          monthCol,
+          reportMonthDate: finalPeriod.reportMonthDate,
+          budgetRows: cleanBudgetRows,
+        });
+
         await query(
           `ALTER TABLE public.master_budget ADD COLUMN IF NOT EXISTS "${monthCol}" numeric DEFAULT 0`
         );
 
-        for (const row of staged.budgetRows) {
-          const updated = await query(
-            `UPDATE public.master_budget
-             SET description = COALESCE(NULLIF($2, ''), description),
-                 "${monthCol}" = $3,
-                 ytd = $4,
-                 budget_ytd = $5,
-                 variance = $6,
-                 total_budget = CASE WHEN $7 > 0 THEN $7 ELSE COALESCE(total_budget, 0) END
-             WHERE gl_code = $1
-             RETURNING id`,
-            [
-              row.gl_code,
-              row.description,
-              row.month_actual,
-              row.ytd,
-              row.budget_ytd,
-              row.variance,
-              row.total_budget,
-            ]
-          );
+        const colTypes = await query(
+          `SELECT column_name, data_type
+           FROM information_schema.columns
+           WHERE table_schema = 'public' AND table_name = 'master_budget'`
+        );
+        const intCols = new Set(
+          colTypes
+            .filter((c) => ["integer", "bigint", "smallint"].includes(String(c.data_type).toLowerCase()))
+            .map((c) => c.column_name)
+        );
+        const fitCol = (colName, val) => {
+          const num = Number(val ?? 0);
+          const safeNum = Number.isFinite(num) ? num : 0;
+          return intCols.has(colName) ? Math.round(safeNum) : Number(safeNum.toFixed(2));
+        };
+
+        for (const row of cleanBudgetRows) {
+          const mVal = fitCol(monthCol, row.month_actual);
+          const ytdVal = fitCol("ytd", row.ytd);
+          const bYtdVal = fitCol("budget_ytd", row.budget_ytd);
+          const varVal = fitCol("variance", row.variance);
+          const totVal = fitCol("total_budget", row.total_budget);
+
+          let updated;
+          if (isLatestOrNewer) {
+            updated = await query(
+              `UPDATE public.master_budget
+               SET description = COALESCE(NULLIF($2, ''), description),
+                   "${monthCol}" = $3::numeric,
+                   ytd = $4::numeric,
+                   budget_ytd = $5::numeric,
+                   variance = $6::numeric,
+                   total_budget = CASE WHEN $7::numeric > 0::numeric THEN $7::numeric ELSE COALESCE(total_budget, 0::numeric) END
+               WHERE gl_code = $1
+               RETURNING id`,
+              [row.gl_code, row.description, mVal, ytdVal, bYtdVal, varVal, totVal]
+            );
+          } else {
+            updated = await query(
+              `UPDATE public.master_budget
+               SET description = COALESCE(NULLIF($2, ''), description),
+                   "${monthCol}" = $3::numeric
+               WHERE gl_code = $1
+               RETURNING id`,
+              [row.gl_code, row.description, mVal]
+            );
+          }
 
           if (updated.length === 0) {
             await query(
               `INSERT INTO public.master_budget
                (gl_code, description, "${monthCol}", ytd, budget_ytd, variance, total_budget)
-               VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+               VALUES ($1, $2, $3::numeric, $4::numeric, $5::numeric, $6::numeric, $7::numeric)`,
               [
                 row.gl_code,
                 row.description,
-                row.month_actual,
-                row.ytd,
-                row.budget_ytd,
-                row.variance,
-                row.total_budget,
+                mVal,
+                isLatestOrNewer ? ytdVal : 0,
+                isLatestOrNewer ? bYtdVal : 0,
+                isLatestOrNewer ? varVal : 0,
+                totVal,
               ]
             );
           }
@@ -410,7 +499,9 @@ router.post("/api/reports/commit", async (req, res) => {
 
       // 3. Sync cashbook_allocations idempotently over the synced date span
       if (staged.cashbookRows.length > 0) {
-        const sortedDates = staged.cashbookRows
+        const allowedTypes = await resolveCashbookAllowedTypes(query);
+        const preparedCashbookRows = await prepareUniqueCashbookRows(query, staged.cashbookRows);
+        const sortedDates = preparedCashbookRows
           .map((r) => r.transaction_date)
           .filter(Boolean)
           .sort();
@@ -423,22 +514,31 @@ router.post("/api/reports/commit", async (req, res) => {
           [minDate, maxDate]
         );
 
-        for (const row of staged.cashbookRows) {
+        const CHUNK_SIZE = 50;
+        for (let i = 0; i < preparedCashbookRows.length; i += CHUNK_SIZE) {
+          const chunk = preparedCashbookRows.slice(i, i + CHUNK_SIZE);
+          const params = [];
+          const valueClauses = chunk.map((row, idx) => {
+            const base = idx * 7;
+            params.push(
+              row.transaction_date,
+              row.transaction_text,
+              Number(Number(row.amount || 0).toFixed(2)),
+              mapCashbookTransactionType(row, allowedTypes),
+              row.allocation_raw || null,
+              row.gl_code || null,
+              row.supplier_code || null
+            );
+            return `($${base + 1}, $${base + 2}, $${base + 3}::numeric, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, NOW())`;
+          });
           await query(
             `INSERT INTO public.cashbook_allocations
              (transaction_date, transaction_text, amount, transaction_type, allocation_raw, gl_code, supplier_code, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())`,
-            [
-              row.transaction_date,
-              row.transaction_text,
-              row.amount,
-              row.transaction_type || (row.amount < 0 ? "Payment" : "Receipt"),
-              row.allocation_raw || null,
-              row.gl_code || null,
-              row.supplier_code || null,
-            ]
+             VALUES ${valueClauses.join(", ")}
+             ON CONFLICT DO NOTHING`,
+            params
           );
-          cashbookInserted++;
+          cashbookInserted += chunk.length;
         }
       }
 
@@ -463,35 +563,66 @@ router.post("/api/reports/commit", async (req, res) => {
       }
     } else {
       // In-memory fallback update
+      const sortedMemKeys = state.weconnectu_report_logs
+        .map((r) => r.key)
+        .filter((k) => /^[a-z]{3}_\d{4}$/.test(String(k || "")))
+        .sort(compareMonthCodes);
+      const latestMemKey = sortedMemKeys[sortedMemKeys.length - 1] || null;
+      isLatestOrNewer = !latestMemKey || compareMonthCodes(monthCol, latestMemKey) >= 0;
+
       const existingLog = state.weconnectu_report_logs.find((r) => r.key === monthCol);
+      if (isGenericReportUrl(finalReportUrl)) {
+        finalReportUrl =
+          existingLog?.report_url && !isGenericReportUrl(existingLog.report_url)
+            ? existingLog.report_url
+            : buildFallbackReportUrl(monthCol);
+      }
+
       if (existingLog) {
         existingLog.report_url = finalReportUrl;
       } else {
         state.weconnectu_report_logs.unshift({
+          report_month: finalPeriod.reportMonthDate,
           key: monthCol,
           label: finalPeriod.monthLabel,
           report_url: finalReportUrl,
         });
       }
 
-      for (const row of staged.budgetRows) {
+      const cleanBudgetRows = deduplicateBudgetRows(staged.budgetRows);
+      state.monthly_budget_snapshots.set(
+        monthCol,
+        cleanBudgetRows.map((row) => ({
+          gl_code: row.gl_code,
+          description: row.description,
+          selected_month_actual: row.month_actual,
+          ytd: row.ytd,
+          budget_ytd: row.budget_ytd,
+          variance: row.variance,
+          total_budget: row.total_budget,
+        }))
+      );
+
+      for (const row of cleanBudgetRows) {
         const existing = state.master_budget.find((b) => b.gl_code === row.gl_code);
         if (existing) {
           existing.description = row.description || existing.description;
           existing[monthCol] = row.month_actual;
-          existing.ytd = row.ytd;
-          existing.budget_ytd = row.budget_ytd;
-          existing.variance = row.variance;
-          if (row.total_budget > 0) existing.total_budget = row.total_budget;
+          if (isLatestOrNewer) {
+            existing.ytd = row.ytd;
+            existing.budget_ytd = row.budget_ytd;
+            existing.variance = row.variance;
+            if (row.total_budget > 0) existing.total_budget = row.total_budget;
+          }
         } else {
           state.master_budget.push({
             id: state.nextIds.master_budget++,
             gl_code: row.gl_code,
             description: row.description,
             [monthCol]: row.month_actual,
-            ytd: row.ytd,
-            budget_ytd: row.budget_ytd,
-            variance: row.variance,
+            ytd: isLatestOrNewer ? row.ytd : 0,
+            budget_ytd: isLatestOrNewer ? row.budget_ytd : 0,
+            variance: isLatestOrNewer ? row.variance : 0,
             total_budget: row.total_budget,
           });
         }

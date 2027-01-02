@@ -16,6 +16,7 @@ import vendorsRouter from "./routes/vendors.js";
 import analysisRouter from "./routes/analysis.js";
 import reportIngestionRouter from "./routes/report_ingestion.js";
 import workflowsRouter from "./routes/workflows.js";
+import spendExplorerRouter from "./routes/spend_explorer.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -103,6 +104,7 @@ app.use(vendorsRouter);
 app.use(analysisRouter);
 app.use(reportIngestionRouter);
 app.use(workflowsRouter);
+app.use(spendExplorerRouter);
 
 app.use((req, res) => {
   if (req.path.startsWith("/api/")) {

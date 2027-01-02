@@ -7,6 +7,12 @@ import {
   parseCsvReportDeterministic,
   extractWithGeminiFallback,
 } from "../services/report_parser.js";
+import {
+  getLatestLoggedPeriod,
+  upsertMonthlySnapshots,
+  compareMonthCodes,
+  deduplicateBudgetRows,
+} from "../services/budget_snapshots.js";
 
 async function resolveTargetReport() {
   const envUrl = (process.env.WECONNECTU_URL || "").trim();
@@ -93,38 +99,34 @@ async function main() {
   }
 
   const monthCol = finalPeriod.monthKey;
+  const latestPeriod = await getLatestLoggedPeriod(query);
+  const isLatestOrNewer = !latestPeriod || compareMonthCodes(monthCol, latestPeriod.monthCode) >= 0;
+  const cleanBudgetRows = deduplicateBudgetRows(parsed.budgetRows);
+
+  await upsertMonthlySnapshots(query, {
+    monthCol,
+    reportMonthDate: finalPeriod.reportMonthDate,
+    budgetRows: cleanBudgetRows,
+  });
+
   await query(
     `ALTER TABLE public.master_budget ADD COLUMN IF NOT EXISTS "${monthCol}" numeric DEFAULT 0`
   );
 
   let count = 0;
-  for (const row of parsed.budgetRows) {
-    const updated = await query(
-      `UPDATE public.master_budget
-       SET description = COALESCE(NULLIF($2, ''), description),
-           "${monthCol}" = $3,
-           ytd = $4,
-           budget_ytd = $5,
-           variance = $6,
-           total_budget = CASE WHEN $7 > 0 THEN $7 ELSE COALESCE(total_budget, 0) END
-       WHERE gl_code = $1
-       RETURNING id`,
-      [
-        row.gl_code,
-        row.description,
-        row.month_actual,
-        row.ytd,
-        row.budget_ytd,
-        row.variance,
-        row.total_budget,
-      ]
-    );
-
-    if (updated.length === 0) {
-      await query(
-        `INSERT INTO public.master_budget
-         (gl_code, description, "${monthCol}", ytd, budget_ytd, variance, total_budget)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+  for (const row of cleanBudgetRows) {
+    let updated;
+    if (isLatestOrNewer) {
+      updated = await query(
+        `UPDATE public.master_budget
+         SET description = COALESCE(NULLIF($2, ''), description),
+             "${monthCol}" = $3::numeric,
+             ytd = $4::numeric,
+             budget_ytd = $5::numeric,
+             variance = $6::numeric,
+             total_budget = CASE WHEN $7::numeric > 0::numeric THEN $7::numeric ELSE COALESCE(total_budget, 0::numeric) END
+         WHERE gl_code = $1
+         RETURNING id`,
         [
           row.gl_code,
           row.description,
@@ -132,6 +134,32 @@ async function main() {
           row.ytd,
           row.budget_ytd,
           row.variance,
+          row.total_budget,
+        ]
+      );
+    } else {
+      updated = await query(
+        `UPDATE public.master_budget
+         SET description = COALESCE(NULLIF($2, ''), description),
+             "${monthCol}" = $3::numeric
+         WHERE gl_code = $1
+         RETURNING id`,
+        [row.gl_code, row.description, row.month_actual]
+      );
+    }
+
+    if (updated.length === 0) {
+      await query(
+        `INSERT INTO public.master_budget
+         (gl_code, description, "${monthCol}", ytd, budget_ytd, variance, total_budget)
+         VALUES ($1, $2, $3::numeric, $4::numeric, $5::numeric, $6::numeric, $7::numeric)`,
+        [
+          row.gl_code,
+          row.description,
+          row.month_actual,
+          isLatestOrNewer ? row.ytd : 0,
+          isLatestOrNewer ? row.budget_ytd : 0,
+          isLatestOrNewer ? row.variance : 0,
           row.total_budget,
         ]
       );

@@ -6,6 +6,9 @@ import {
   parseHtmlReportDeterministic,
   parseCsvReportDeterministic,
   extractWithGeminiFallback,
+  resolveCashbookAllowedTypes,
+  mapCashbookTransactionType,
+  prepareUniqueCashbookRows,
 } from "../services/report_parser.js";
 
 async function resolveTargetReport() {
@@ -87,7 +90,9 @@ async function main() {
     throw new Error("No cashbook allocation rows were extracted from the WeConnectU report.");
   }
 
-  const sortedDates = parsed.cashbookRows
+  const allowedTypes = await resolveCashbookAllowedTypes(query);
+  const preparedCashbookRows = await prepareUniqueCashbookRows(query, parsed.cashbookRows);
+  const sortedDates = preparedCashbookRows
     .map((r) => r.transaction_date)
     .filter(Boolean)
     .sort();
@@ -101,16 +106,17 @@ async function main() {
   );
 
   let inserted = 0;
-  for (const row of parsed.cashbookRows) {
+  for (const row of preparedCashbookRows) {
     await query(
       `INSERT INTO public.cashbook_allocations
        (transaction_date, transaction_text, amount, transaction_type, allocation_raw, gl_code, supplier_code, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())`,
+       VALUES ($1, $2, $3::numeric, $4, $5, $6, $7, NOW())
+       ON CONFLICT DO NOTHING`,
       [
         row.transaction_date,
         row.transaction_text,
-        row.amount,
-        row.transaction_type || (row.amount < 0 ? "Payment" : "Receipt"),
+        Number(Number(row.amount || 0).toFixed(2)),
+        mapCashbookTransactionType(row, allowedTypes),
         row.allocation_raw || null,
         row.gl_code || null,
         row.supplier_code || null,

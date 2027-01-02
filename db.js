@@ -230,6 +230,8 @@ export const state = {
     { report_month: "2026-08-01", key: "aug_2026", label: "August 2026", report_url: "https://app.weconnectu.co.za" },
   ],
   expenditure_ai_cache: new Map(),
+  monthly_budget_snapshots: new Map(),
+  cashbook_po_links: [],
   cashbook_audit: [],
 };
 

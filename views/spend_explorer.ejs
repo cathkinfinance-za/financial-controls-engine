@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GL &amp; Supplier Spend Explorer - Cathkin Estates</title>
+    <style>
+        :root {
+            --bg-canvas: #f8fafc;
+            --surface: #ffffff;
+            --surface-subtle: #f1f5f9;
+            --border-hairline: #e2e8f0;
+            --text-primary: #0f172a;
+            --text-secondary: #475569;
+            --text-muted: #64748b;
+            --accent: #2563eb;
+            --accent-hover: #1d4ed8;
+            --accent-tint: #eff6ff;
+            --ok-text: #15803d;
+            --ok-bg: #f0fdf4;
+            --warn-text: #b45309;
+            --warn-bg: #fffbeb;
+            --danger-text: #dc2626;
+            --danger-bg: #fef2f2;
+        }
+        * { box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+            background-color: var(--bg-canvas);
+            color: var(--text-primary);
+            margin: 0;
+            padding: 0 0 48px 0;
+            line-height: 1.5;
+        }
+        .page-shell {
+            max-width: 1360px;
+            margin: 0 auto;
+            padding: 0 24px;
+        }
+        .page-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-end;
+            gap: 24px;
+            flex-wrap: wrap;
+            margin-bottom: 24px;
+        }
+        .page-title {
+            font-size: 26px;
+            font-weight: 700;
+            letter-spacing: -0.02em;
+            margin: 0 0 4px 0;
+            color: var(--text-primary);
+            text-wrap: balance;
+        }
+        .page-subtitle {
+            margin: 0;
+            font-size: 14px;
+            color: var(--text-secondary);
+        }
+        .header-actions {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-shrink: 0;
+        }
+        .btn-primary {
+            background: var(--accent);
+            color: #ffffff;
+            border: 1px solid var(--accent);
+            border-radius: 6px;
+            padding: 9px 16px;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            text-decoration: none;
+            white-space: nowrap;
+            flex-shrink: 0;
+            transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+        }
+        .btn-primary:hover { background: var(--accent-hover); }
+        .btn-secondary {
+            background: var(--surface);
+            color: var(--text-primary);
+            border: 1px solid var(--border-hairline);
+            border-radius: 6px;
+            padding: 9px 16px;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            text-decoration: none;
+            white-space: nowrap;
+            flex-shrink: 0;
+            transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+        }
+        .btn-secondary:hover { background: var(--surface-subtle); }
+        .btn-primary:focus-visible, .btn-secondary:focus-visible, .tab-btn:focus-visible, .sort-btn:focus-visible {
+            outline: 2px solid var(--accent);
+            outline-offset: 2px;
+        }
+
+        .toolbar-strip {
+            background: var(--surface);
+            border: 1px solid var(--border-hairline);
+            border-radius: 8px;
+            padding: 16px;
+            margin-bottom: 20px;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: flex-end;
+            justify-content: space-between;
+            gap: 16px;
+        }
+        .segmented-tabs {
+            display: inline-flex;
+            padding: 4px;
+            background: var(--surface-subtle);
+            border-radius: 7px;
+            gap: 4px;
+        }
+        .tab-btn {
+            border: none;
+            background: transparent;
+            color: var(--text-secondary);
+            font-family: inherit;
+            font-size: 13px;
+            font-weight: 600;
+            padding: 8px 16px;
+            border-radius: 5px;
+            cursor: pointer;
+            white-space: nowrap;
+            flex-shrink: 0;
+            transition: background-color 150ms ease, color 150ms ease;
+        }
+        .tab-btn.active {
+            background: var(--surface);
+            color: var(--text-primary);
+            box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+        }
+        .filters-row {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: flex-end;
+            gap: 12px;
+            flex: 1;
+            justify-content: flex-end;
+        }
+        .filter-field {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            min-width: 150px;
+        }
+        .filter-field.grow {
+            flex: 1;
+            min-width: 220px;
+            max-width: 340px;
+        }
+        .filter-label {
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--text-muted);
+        }
+        .filter-input, .filter-select {
+            height: 38px;
+            padding: 0 12px;
+            border: 1px solid var(--border-hairline);
+            border-radius: 6px;
+            font-family: inherit;
+            font-size: 13px;
+            color: var(--text-primary);
+            background: var(--surface);
+        }
+
+        .kpi-strip {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 16px;
+            margin-bottom: 20px;
+        }
+        @media (max-width: 960px) {
+            .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        @media (max-width: 560px) {
+            .kpi-strip { grid-template-columns: 1fr; }
+        }
+        .kpi-block {
+            background: var(--surface);
+            border: 1px solid var(--border-hairline);
+            border-radius: 8px;
+            padding: 16px 18px;
+        }
+        .kpi-title {
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--text-muted);
+            margin-bottom: 6px;
+        }
+        .kpi-figure {
+            font-family: inherit;
+            font-variant-numeric: tabular-nums;
+            font-size: 20px;
+            font-weight: 700;
+            color: var(--text-primary);
+            line-height: 1.25;
+        }
+        .kpi-note {
+            margin-top: 4px;
+            font-size: 12px;
+            color: var(--text-secondary);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .ledger-surface {
+            background: var(--surface);
+            border: 1px solid var(--border-hairline);
+            border-radius: 8px;
+            overflow: hidden;
+        }
+        .ledger-header-bar {
+            padding: 14px 18px;
+            border-bottom: 1px solid var(--border-hairline);
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+        .ledger-heading {
+            font-size: 15px;
+            font-weight: 700;
+            color: var(--text-primary);
+            margin: 0;
+        }
+        .ledger-meta {
+            font-size: 12px;
+            color: var(--text-muted);
+        }
+        .table-scroll {
+            width: 100%;
+            overflow-x: auto;
+        }
+        table.matrix-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 13px;
+        }
+        table.matrix-table th, table.matrix-table td {
+            padding: 10px 12px;
+            border-bottom: 1px solid var(--border-hairline);
+            white-space: nowrap;
+            vertical-align: middle;
+        }
+        table.matrix-table thead th {
+            background: var(--surface-subtle);
+            color: var(--text-secondary);
+            font-size: 12px;
+            font-weight: 600;
+            text-align: right;
+            border-bottom: 1px solid var(--border-hairline);
+        }
+        table.matrix-table thead th.col-left {
+            text-align: left;
+        }
+        table.matrix-table th.sticky-col,
+        table.matrix-table td.sticky-col {
+            position: sticky;
+            left: 0;
+            z-index: 2;
+            background: var(--surface);
+            border-right: 1px solid var(--border-hairline);
+            min-width: 240px;
+            max-width: 310px;
+            white-space: normal;
+        }
+        table.matrix-table thead th.sticky-col {
+            background: var(--surface-subtle);
+            z-index: 3;
+        }
+        table.matrix-table tbody tr.data-row {
+            cursor: pointer;
+            transition: background-color 120ms ease;
+        }
+        table.matrix-table tbody tr.data-row:hover td {
+            background: #f8fafc;
+        }
+        table.matrix-table tbody tr.data-row.expanded td {
+            background: var(--accent-tint);
+        }
+        .num-cell {
+            font-family: inherit;
+            font-variant-numeric: tabular-nums;
+            text-align: right;
+            font-size: 13px;
+        }
+        .num-muted { color: #94a3b8; }
+        .num-strong { font-weight: 600; color: var(--text-primary); }
+        .num-spike {
+            background: var(--warn-bg);
+            color: var(--warn-text);
+            font-weight: 600;
+        }
+        .state-ok { color: var(--ok-text); font-weight: 600; }
+        .state-warn { color: var(--warn-text); font-weight: 600; }
+        .state-danger { color: var(--danger-text); font-weight: 600; }
+
+        .row-title {
+            font-weight: 600;
+            color: var(--text-primary);
+            display: flex;
+            align-items: baseline;
+            justify-content: space-between;
+            gap: 8px;
+        }
+        .row-submeta {
+            font-size: 11.5px;
+            color: var(--text-muted);
+            margin-top: 2px;
+        }
+        .sort-btn {
+            background: none;
+            border: none;
+            padding: 0;
+            font: inherit;
+            color: inherit;
+            font-weight: 600;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+        }
+        .sort-btn:hover { color: var(--text-primary); }
+        .focus-col-header {
+            color: var(--accent) !important;
+            background: #eff6ff !important;
+        }
+        .focus-col-cell {
+            background: #f8fbff;
+            font-weight: 600;
+        }
+
+        .drilldown-row td {
+            padding: 0 !important;
+            background: #fcfcfd !important;
+            white-space: normal !important;
+        }
+        .drilldown-panel {
+            padding: 18px 20px;
+            border-bottom: 1px solid var(--border-hairline);
+        }
+        .drilldown-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-bottom: 14px;
+        }
+        .drilldown-heading {
+            font-size: 14px;
+            font-weight: 700;
+            color: var(--text-primary);
+        }
+        .drilldown-month-filters {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+        .month-filter-btn {
+            border: 1px solid var(--border-hairline);
+            background: var(--surface);
+            color: var(--text-secondary);
+            font-family: inherit;
+            font-size: 12px;
+            font-weight: 500;
+            padding: 5px 10px;
+            border-radius: 5px;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+        .month-filter-btn.active {
+            background: var(--accent);
+            border-color: var(--accent);
+            color: #ffffff;
+            font-weight: 600;
+        }
+        .breakdown-strip {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 12px 24px;
+            padding: 10px 0 14px 0;
+            border-top: 1px solid var(--border-hairline);
+            border-bottom: 1px solid var(--border-hairline);
+            margin-bottom: 14px;
+            font-size: 12.5px;
+        }
+        .breakdown-item {
+            display: flex;
+            align-items: baseline;
+            gap: 6px;
+        }
+        .subledger-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 12.5px;
+        }
+        .subledger-table th {
+            text-align: left;
+            font-size: 11.5px;
+            font-weight: 600;
+            color: var(--text-muted);
+            padding: 8px 10px;
+            border-bottom: 1px solid var(--border-hairline);
+        }
+        .subledger-table td {
+            padding: 9px 10px;
+            border-bottom: 1px solid #f1f5f9;
+        }
+        .empty-panel {
+            padding: 36px 20px;
+            text-align: center;
+            color: var(--text-muted);
+            font-size: 13px;
+        }
+        .skeleton-line {
+            height: 14px;
+            border-radius: 4px;
+            background: #e2e8f0;
+            margin: 10px 0;
+        }
+        tfoot tr.totals-row td {
+            background: var(--surface-subtle);
+            font-weight: 700;
+            border-top: 2px solid var(--border-hairline);
+            border-bottom: none;
+        }
+        @media (prefers-reduced-motion: reduce) {
+            * { transition: none !important; }
+        }
+    </style>
+</head>
+<body>
+    <%- include('navbar') %>
+    <div class="page-shell">
+        <div class="page-header">
+            <div>
+                <h1 class="page-title">GL &amp; Supplier Spend Explorer</h1>
+                <p class="page-subtitle">
+                    Interrogate monthly and to-date spend across GL codes and suppliers · Cutoff: <%= upToLabel %> · Highlighted month: <%= focusLabel %>
+                </p>
+            </div>
+            <div class="header-actions">
+                <a href="/expenditure_expose?month=<%= encodeURIComponent(upToMonth) %>" class="btn-secondary">Financial Analysis</a>
+                <button type="button" id="export-csv-btn" class="btn-primary">Download CSV</button>
+            </div>
+        </div>
+
+        <div class="toolbar-strip">
+            <div class="segmented-tabs" role="tablist" aria-label="Spend perspective">
+                <button type="button" role="tab" class="tab-btn <%= initialTab === 'gl' ? 'active' : '' %>" data-tab="gl" aria-selected="<%= initialTab === 'gl' ? 'true' : 'false' %>">By GL Code</button>
+                <button type="button" role="tab" class="tab-btn <%= initialTab === 'supplier' ? 'active' : '' %>" data-tab="supplier" aria-selected="<%= initialTab === 'supplier' ? 'true' : 'false' %>">By Supplier</button>
+            </div>
+
+            <div class="filters-row">
+                <div class="filter-field grow">
+                    <label class="filter-label" for="explorer-search">Search GL, Supplier, or Description</label>
+                    <input type="text" id="explorer-search" class="filter-input" placeholder="e.g. 2000/020, AFGRI, Security, Eskom..." />
+                </div>
+
+                <div class="filter-field" id="gl-group-wrapper">
+                    <label class="filter-label" for="explorer-group">Account Group</label>
+                    <select id="explorer-group" class="filter-select">
+                        <option value="operating_exp" <%= accountGroup === 'operating_exp' ? 'selected' : '' %>>Operating Spend (2xxx)</option>
+                        <option value="reserve_exp" <%= accountGroup === 'reserve_exp' ? 'selected' : '' %>>Reserve Spend (RFE)</option>
+                        <option value="operating_inc" <%= accountGroup === 'operating_inc' ? 'selected' : '' %>>Operating Income (1xxx)</option>
+                        <option value="reserve_inc" <%= accountGroup === 'reserve_inc' ? 'selected' : '' %>>Reserve Income (RFI)</option>
+                        <option value="all" <%= accountGroup === 'all' ? 'selected' : '' %>>All GL Accounts</option>
+                    </select>
+                </div>
+
+                <div class="filter-field" id="supplier-filter-wrapper" style="display: none;">
+                    <label class="filter-label" for="explorer-supplier-filter">Compliance Filter</label>
+                    <select id="explorer-supplier-filter" class="filter-select">
+                        <option value="all">All Suppliers</option>
+                        <option value="non_compliant">Has Unlinked / Non-Compliant</option>
+                        <option value="approved">Approved Vendors Only</option>
+                        <option value="threshold_exceeded">Exceeded Monthly Threshold</option>
+                    </select>
+                </div>
+
+                <div class="filter-field">
+                    <label class="filter-label" for="explorer-focus">Focus Month</label>
+                    <select id="explorer-focus" class="filter-select">
+                        <% activeMonths.slice().reverse().forEach(function(m) { %>
+                            <option value="<%= m.key %>" <%= focusMonth === m.key ? 'selected' : '' %>><%= m.fullLabel %></option>
+                        <% }); %>
+                    </select>
+                </div>
+
+                <div class="filter-field">
+                    <label class="filter-label" for="explorer-upto">To-Date Cutoff</label>
+                    <select id="explorer-upto" class="filter-select">
+                        <% allMonths.slice().reverse().forEach(function(m) { %>
+                            <option value="<%= m.key %>" <%= upToMonth === m.key ? 'selected' : '' %>><%= m.fullLabel %></option>
+                        <% }); %>
+                    </select>
+                </div>
+
+                <div class="filter-field">
+                    <label class="filter-label" for="explorer-direction">Cashbook Scope</label>
+                    <select id="explorer-direction" class="filter-select">
+                        <option value="payments" <%= direction === 'payments' ? 'selected' : '' %>>Payments (Spend)</option>
+                        <option value="receipts" <%= direction === 'receipts' ? 'selected' : '' %>>Receipts (Income)</option>
+                        <option value="all" <%= direction === 'all' ? 'selected' : '' %>>All Transactions</option>
+                    </select>
+                </div>
+            </div>
+        </div>
+
+        <div class="kpi-strip" id="explorer-kpis">
+            <div class="kpi-block">
+                <div class="kpi-title" id="kpi-label-1">Focus Month Total</div>
+                <div class="kpi-figure" id="kpi-val-1">R 0.00</div>
+                <div class="kpi-note" id="kpi-note-1"></div>
+            </div>
+            <div class="kpi-block">
+                <div class="kpi-title" id="kpi-label-2">To-Date Actual</div>
+                <div class="kpi-figure" id="kpi-val-2">R 0.00</div>
+                <div class="kpi-note" id="kpi-note-2"></div>
+            </div>
+            <div class="kpi-block">
+                <div class="kpi-title" id="kpi-label-3">Budget YTD</div>
+                <div class="kpi-figure" id="kpi-val-3">R 0.00</div>
+                <div class="kpi-note" id="kpi-note-3"></div>
+            </div>
+            <div class="kpi-block">
+                <div class="kpi-title" id="kpi-label-4">Variance / Coverage</div>
+                <div class="kpi-figure" id="kpi-val-4">R 0.00</div>
+                <div class="kpi-note" id="kpi-note-4"></div>
+            </div>
+        </div>
+
+        <div class="ledger-surface">
+            <div class="ledger-header-bar">
+                <div>
+                    <h2 class="ledger-heading" id="ledger-heading">Monthly Spend by GL Code</h2>
+                    <div class="ledger-meta" id="ledger-meta">Click any row to inspect monthly transactions, suppliers, and PO links.</div>
+                </div>
+                <div class="ledger-meta" id="ledger-count"></div>
+            </div>
+
+            <div class="table-scroll">
+                <table class="matrix-table" id="explorer-table">
+                    <thead id="explorer-thead"></thead>
+                    <tbody id="explorer-tbody"></tbody>
+                    <tfoot id="explorer-tfoot"></tfoot>
+                </table>
+            </div>
+            <div id="explorer-empty" class="empty-panel" style="display: none;">
+                No matching records found for the current filters. Try clearing your search or switching the Account Group / To-Date Cutoff.
+            </div>
+        </div>
+    </div>
+
+    <script id="spend-explorer-bootstrap" type="application/json"><%- JSON.stringify({
+        initialTab,
+        accountGroup,
+        direction,
+        upToMonth,
+        focusMonth,
+        activeMonths,
+        glRows,
+        supplierRows
+    }).replace(/</g, '\\u003c') %></script>
+    <script type="module" src="/static/spend_explorer.js"></script>
+</body>
+</html>

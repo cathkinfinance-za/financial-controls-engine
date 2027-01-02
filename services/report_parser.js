@@ -376,24 +376,51 @@ export async function validateSafeExternalUrl(rawUrl) {
 
 export async function fetchReportDocument(rawUrl) {
   let currentUrl = await validateSafeExternalUrl(rawUrl);
+  const cookieJar = new Map();
 
-  for (let hop = 0; hop < 6; hop++) {
+  for (let hop = 0; hop < 8; hop++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 25000);
     let response;
     try {
+      const cookieHeader = [...cookieJar.entries()]
+        .map(([k, v]) => `${k}=${v}`)
+        .join("; ");
+      const headers = {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        Accept:
+          "text/html,application/xhtml+xml,application/xml;q=0.9,application/pdf,text/csv;q=0.8,*/*;q=0.7",
+        "Accept-Language": "en-ZA,en-US;q=0.9,en;q=0.8",
+        "Cache-Control": "no-cache",
+        "Upgrade-Insecure-Requests": "1",
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Site": "none",
+        "Sec-Fetch-User": "?1",
+      };
+      if (cookieHeader) headers.Cookie = cookieHeader;
+
       response = await fetch(currentUrl, {
         method: "GET",
         redirect: "manual",
         signal: controller.signal,
-        headers: {
-          "User-Agent":
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-          Accept: "text/html,application/xhtml+xml,application/pdf,text/csv;q=0.9,*/*;q=0.8",
-        },
+        headers,
       });
     } finally {
       clearTimeout(timer);
+    }
+
+    const setCookies =
+      typeof response.headers.getSetCookie === "function"
+        ? response.headers.getSetCookie()
+        : [];
+    for (const rawCookie of setCookies) {
+      const pair = String(rawCookie).split(";")[0];
+      const eqIdx = pair.indexOf("=");
+      if (eqIdx > 0) {
+        cookieJar.set(pair.slice(0, eqIdx).trim(), pair.slice(eqIdx + 1).trim());
+      }
     }
 
     if (response.status >= 300 && response.status < 400) {
@@ -405,7 +432,10 @@ export async function fetchReportDocument(rawUrl) {
     }
 
     if (!response.ok) {
-      throw new Error(`Upstream report server returned HTTP ${response.status}.`);
+      const err = new Error(`Upstream report server returned HTTP ${response.status}.`);
+      err.statusCode = response.status;
+      err.finalUrl = currentUrl;
+      throw err;
     }
 
     const contentType = (response.headers.get("content-type") || "").toLowerCase();
@@ -441,8 +471,16 @@ export function parseZAR(raw) {
     s = s.replace(/CR$/i, "").trim();
   }
 
-  // Strip currency symbol R / ZAR and whitespace thousand separators
-  s = s.replace(/^(ZAR|R)\s*/i, "").replace(/\s+/g, "");
+  // Strip currency symbol R / ZAR and optional negative sign right after currency symbol (e.g. "R -225.43")
+  s = s.replace(/^(ZAR|R)\s*/i, "").trim();
+  if (s.startsWith("-")) {
+    negative = true;
+    s = s.slice(1).trim();
+  }
+  s = s.replace(/\s+/g, "");
+
+  // Reject non-numeric tokens such as dates ("2026-11-02"), GL codes ("1000/010"), or descriptions
+  if (!s || !/^[0-9.,]+$/.test(s)) return null;
 
   // Handle comma decimal vs thousand separator:
   // If formatted like "12,345.67" -> remove commas
@@ -455,7 +493,6 @@ export function parseZAR(raw) {
     s = s.replace(/,/g, "");
   }
 
-  s = s.replace(/[^0-9.]/g, "");
   if (!s) return null;
   const num = Number(s);
   if (!Number.isFinite(num)) return null;
@@ -489,8 +526,11 @@ export function parseFlexibleDate(raw) {
 }
 
 function normalizeGlCode(raw) {
-  const s = String(raw || "").replace(/\s+/g, "").trim();
-  if (/^(?:[12]\d{3}(?:\/\d{3})?|RFI[A-Z0-9/-]*|RFE[A-Z0-9/-]*)$/i.test(s)) {
+  const s = String(raw || "")
+    .replace(/\u00a0/g, " ")
+    .trim()
+    .replace(/\s*\/\s*/g, "/");
+  if (/^(?:[12]\d{3}(?:\/\d{3})?|RFI\/[A-Z0-9-]{2,6}|RFE\/[A-Z0-9-]{2,6})$/i.test(s)) {
     return s.toUpperCase();
   }
   return null;
@@ -520,7 +560,7 @@ function parseCsvLine(line) {
   return result;
 }
 
-function parseTableRowsMatrix(rows) {
+function parseTableRowsMatrix(rows, targetPeriod = null) {
   const budgetRows = [];
   const cashbookRows = [];
 
@@ -529,6 +569,9 @@ function parseTableRowsMatrix(rows) {
   // Find header row index if present
   let headerIdx = -1;
   let headers = [];
+  const monthTokenPattern =
+    /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/i;
+
   for (let i = 0; i < Math.min(rows.length, 5); i++) {
     const joined = rows[i].map((c) => c.toLowerCase()).join(" | ");
     if (
@@ -537,7 +580,8 @@ function parseTableRowsMatrix(rows) {
       joined.includes("budget") ||
       joined.includes("ytd") ||
       joined.includes("transaction") ||
-      (joined.includes("date") && joined.includes("amount"))
+      (joined.includes("date") && joined.includes("amount")) ||
+      (joined.includes("variance") && monthTokenPattern.test(joined))
     ) {
       headerIdx = i;
       headers = rows[i].map((c) => c.toLowerCase().trim());
@@ -545,27 +589,69 @@ function parseTableRowsMatrix(rows) {
     }
   }
 
-  const isCashbookHeader = headers.some(
-    (h) => h.includes("date") || h.includes("transaction") || h.includes("payee") || h.includes("reference")
-  ) && headers.some((h) => h.includes("amount") || h.includes("debit") || h.includes("credit") || h.includes("total"));
+  // Explicitly skip debtors/creditors aging tables ("120 days", "90 days", "60 days", "Balance")
+  const isAgingTable =
+    headers.some((h) => h.includes("120")) &&
+    headers.some((h) => h.includes("90 day") || h.includes("60 day"));
+  if (isAgingTable) return { budgetRows, cashbookRows };
 
-  const isBudgetHeader = headers.some(
-    (h) => h.includes("budget") || h.includes("ytd") || h.includes("variance") || h.includes("gl")
-  ) && !isCashbookHeader;
+  const isCashbookHeader =
+    headers.some(
+      (h) =>
+        h.includes("date") ||
+        h.includes("transaction") ||
+        h.includes("payee") ||
+        h.includes("reference")
+    ) &&
+    headers.some(
+      (h) =>
+        h.includes("amount") ||
+        h.includes("debit") ||
+        h.includes("credit") ||
+        h.includes("total")
+    );
+
+  const isBudgetHeader =
+    headers.some(
+      (h) =>
+        h.includes("budget") ||
+        h.includes("ytd") ||
+        h.includes("variance") ||
+        h.includes("gl")
+    ) && !isCashbookHeader;
 
   const startIdx = headerIdx >= 0 ? headerIdx + 1 : 0;
 
   if (isCashbookHeader || (!isBudgetHeader && rows.some((r) => parseFlexibleDate(r[0])))) {
     const dateIdx = headers.findIndex((h) => h.includes("date"));
     const descIdx = headers.findIndex(
-      (h) => h.includes("description") || h.includes("detail") || h.includes("transaction") || h.includes("narrative") || h.includes("payee")
+      (h) =>
+        h.includes("description") ||
+        h.includes("detail") ||
+        h.includes("transaction") ||
+        h.includes("narrative") ||
+        h.includes("payee")
     );
-    const amountIdx = headers.findIndex((h) => h === "amount" || h.includes("amount") || h.includes("total"));
-    const debitIdx = headers.findIndex((h) => h.includes("debit") || h.includes("payment") || h.includes("outflow"));
-    const creditIdx = headers.findIndex((h) => h.includes("credit") || h.includes("receipt") || h.includes("inflow"));
-    const glIdx = headers.findIndex((h) => h === "gl" || h.includes("gl code") || h.includes("gl_code") || h.includes("account"));
+    const amountIdx = headers.findIndex(
+      (h) => h === "amount" || h.includes("amount") || h.includes("total")
+    );
+    const debitIdx = headers.findIndex(
+      (h) => h.includes("debit") || h.includes("payment") || h.includes("outflow")
+    );
+    const creditIdx = headers.findIndex(
+      (h) => h.includes("credit") || h.includes("receipt") || h.includes("inflow")
+    );
+    const glIdx = headers.findIndex(
+      (h) =>
+        h === "gl" ||
+        h.includes("gl code") ||
+        h.includes("gl_code") ||
+        h.includes("account")
+    );
     const allocIdx = headers.findIndex((h) => h.includes("alloc"));
-    const supplierIdx = headers.findIndex((h) => h.includes("supplier") || h.includes("vendor"));
+    const supplierIdx = headers.findIndex(
+      (h) => h.includes("supplier") || h.includes("vendor")
+    );
     const typeIdx = headers.findIndex((h) => h.includes("type"));
 
     for (let i = startIdx; i < rows.length; i++) {
@@ -597,7 +683,6 @@ function parseTableRowsMatrix(rows) {
       }
 
       if (amt === null) {
-        // Fallback: pick first numeric column after description
         for (let c = 1; c < cols.length; c++) {
           const parsed = parseZAR(cols[c]);
           if (parsed !== null) {
@@ -614,7 +699,11 @@ function parseTableRowsMatrix(rows) {
       const glFromCol = glIdx >= 0 ? normalizeGlCode(cols[glIdx]) : null;
       const glMatch =
         glFromCol ||
-        normalizeGlCode((allocRaw || "").match(/\b(?:[12]\d{3}(?:\/\d{3})?|RFI[A-Z0-9/-]*|RFE[A-Z0-9/-]*)\b/i)?.[0]) ||
+        normalizeGlCode(
+          (allocRaw || "").match(
+            /\b(?:[12]\d{3}(?:\/\d{3})?|RFI[A-Z0-9/-]*|RFE[A-Z0-9/-]*)\b/i
+          )?.[0]
+        ) ||
         normalizeGlCode(textCol.match(/\b(?:[12]\d{3}(?:\/\d{3})?)\b/)?.[0]);
       const supplierCode = supplierIdx >= 0 ? (cols[supplierIdx] || "").trim() : "";
 
@@ -632,15 +721,66 @@ function parseTableRowsMatrix(rows) {
   }
 
   // Try parsing as Budget / Income & Expenditure GL table
-  const glIdx = headers.findIndex((h) => h.includes("gl") || h === "code" || h.includes("account"));
-  const descIdx = headers.findIndex((h) => h.includes("desc") || h.includes("name") || h.includes("item"));
-  const monthIdx = headers.findIndex(
-    (h) => (h.includes("month") || h.includes("current") || h.includes("period") || /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b/i.test(h)) && !h.includes("ytd") && !h.includes("budget")
+  const glIdx = headers.findIndex(
+    (h) => h.includes("gl") || h === "code" || h.includes("account")
   );
-  const ytdIdx = headers.findIndex((h) => (h === "ytd" || h.includes("ytd actual") || h.includes("actual ytd")) && !h.includes("budget"));
-  const ytdBudgetIdx = headers.findIndex((h) => h.includes("budget ytd") || h.includes("ytd budget") || h.includes("budget_ytd"));
+  const descIdx = headers.findIndex(
+    (h) => h.includes("desc") || h.includes("name") || h.includes("item")
+  );
+
+  const monthCandidates = headers
+    .map((h, idx) => ({ h, idx }))
+    .filter(
+      ({ h }) =>
+        (h.includes("month") ||
+          h.includes("current") ||
+          h.includes("period") ||
+          monthTokenPattern.test(h)) &&
+        !h.includes("ytd") &&
+        !h.includes("budget") &&
+        !h.includes("variance")
+    );
+
+  let monthIdx = -1;
+  if (monthCandidates.length > 0) {
+    if (targetPeriod && !targetPeriod.isFallback) {
+      const shortName = SHORT_MONTHS[targetPeriod.monthIndex];
+      const fullName = FULL_MONTHS[targetPeriod.monthIndex].toLowerCase();
+      const yearStr = String(targetPeriod.year);
+      const exactMatch =
+        monthCandidates.find(
+          ({ h }) =>
+            (h.includes(shortName) || h.includes(fullName)) && h.includes(yearStr)
+        ) ||
+        monthCandidates.find(
+          ({ h }) => h.includes(shortName) || h.includes(fullName)
+        );
+      if (exactMatch) monthIdx = exactMatch.idx;
+    }
+    if (monthIdx === -1) {
+      // Pick the latest (rightmost) rolling month column right before YTD
+      monthIdx = monthCandidates[monthCandidates.length - 1].idx;
+    }
+  }
+
+  const ytdIdx = headers.findIndex(
+    (h) =>
+      (h === "ytd" || h.includes("ytd actual") || h.includes("actual ytd")) &&
+      !h.includes("budget")
+  );
+  const ytdBudgetIdx = headers.findIndex(
+    (h) =>
+      h.includes("budget ytd") ||
+      h.includes("ytd budget") ||
+      h.includes("budget_ytd")
+  );
   const varIdx = headers.findIndex((h) => h.includes("variance"));
-  const totalBudgetIdx = headers.findIndex((h) => h.includes("annual") || h.includes("total budget") || h.includes("full year"));
+  const totalBudgetIdx = headers.findIndex(
+    (h) =>
+      h.includes("annual") ||
+      h.includes("total budget") ||
+      h.includes("full year")
+  );
 
   for (let i = startIdx; i < rows.length; i++) {
     const cols = rows[i];
@@ -648,30 +788,39 @@ function parseTableRowsMatrix(rows) {
 
     let glCode = glIdx >= 0 ? normalizeGlCode(cols[glIdx]) : null;
     let desc = descIdx >= 0 ? cols[descIdx] : "";
+    let matchedCodeCol = glCode ? glIdx : -1;
+    let matchedDescCol = desc ? descIdx : -1;
 
     if (!glCode) {
-      // Check first two columns for GL code or combined "2100/001 - Security"
+      // Check first two columns for standalone GL code or combined "1000/010 Levies" / "2100/001 - Security"
       for (let c = 0; c < Math.min(2, cols.length); c++) {
         const direct = normalizeGlCode(cols[c]);
         if (direct) {
           glCode = direct;
-          if (!desc && cols[c + 1]) desc = cols[c + 1];
+          matchedCodeCol = c;
+          if (!desc && cols[c + 1]) {
+            desc = cols[c + 1];
+            matchedDescCol = c + 1;
+          }
           break;
         }
-        const combined = cols[c].match(/^((?:[12]\d{3}(?:\/\d{3})?|RFI[A-Z0-9/-]*|RFE[A-Z0-9/-]*))\s*[-–:]\s*(.+)$/i);
+        const combined = cols[c].match(
+          /^((?:[12]\d{3}(?:\/\d{3})?|RFI\/[A-Z0-9-]{2,6}|RFE\/[A-Z0-9-]{2,6}))(?:\s*[-–:]\s*|\s+)(.+)$/i
+        );
         if (combined) {
           glCode = normalizeGlCode(combined[1]);
           desc = combined[2].trim();
+          matchedCodeCol = c;
           break;
         }
       }
     }
     if (!glCode) continue;
 
-    // Gather numeric values
+    const skipCols = new Set([glIdx, descIdx, matchedCodeCol, matchedDescCol]);
     const numCols = [];
     for (let c = 0; c < cols.length; c++) {
-      if (c === glIdx || c === descIdx) continue;
+      if (skipCols.has(c)) continue;
       const val = parseZAR(cols[c]);
       if (val !== null) numCols.push({ index: c, val });
     }
@@ -734,12 +883,144 @@ function parseTableRowsMatrix(rows) {
   return { budgetRows, cashbookRows };
 }
 
+function parseCashbookAllocationField(rawText, rawHtml, defaultAmount) {
+  const normalizedText = rawHtml
+    ? cheerio
+        .load(
+          String(rawHtml)
+            .replace(/<br\s*\/?>/gi, "\n")
+            .replace(/<\/(?:div|p|li)>/gi, "\n")
+        )
+        .root()
+        .text()
+    : String(rawText || "");
+
+  const lines = normalizedText
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+
+  const extractMeta = (line) => {
+    const supplierMatch = line.match(/\bSUPPLIER\s+([A-Z0-9-]+)\s*:/i);
+    const glMatch =
+      line.match(/^((?:[129]\d{3}\/\d{3}|RFI\/[A-Z0-9-]+|RFE\/[A-Z0-9-]+))\b/i) ||
+      line.match(/\b((?:[12]\d{3}\/\d{3}|RFI\/[A-Z0-9-]+|RFE\/[A-Z0-9-]+))\b/i);
+    return {
+      supplierCode: supplierMatch ? supplierMatch[1].toUpperCase() : "",
+      glCode: supplierMatch ? "" : glMatch ? glMatch[1].toUpperCase() : "",
+    };
+  };
+
+  if (lines.length > 1) {
+    const splitItems = [];
+    for (const line of lines) {
+      const amtMatch = line.match(/^(.*?)\s+(?:ZAR|R)\s*([-(]?\s*[\d\s,.]+\)?)$/i);
+      if (amtMatch) {
+        const splitAmt = parseZAR(amtMatch[2]);
+        if (splitAmt !== null && splitAmt !== 0) {
+          const cleanAlloc = amtMatch[1].replace(/\s*\.{3}\s*$/, "").trim();
+          const meta = extractMeta(cleanAlloc || line);
+          splitItems.push({
+            amount: Number(splitAmt.toFixed(2)),
+            allocationRaw: line,
+            glCode: meta.glCode,
+            supplierCode: meta.supplierCode,
+          });
+        }
+      }
+    }
+    if (splitItems.length > 0) {
+      return splitItems;
+    }
+  }
+
+  const singleAlloc = lines.join(" ").trim();
+  const meta = extractMeta(singleAlloc);
+  return [
+    {
+      amount: Number(defaultAmount.toFixed(2)),
+      allocationRaw: singleAlloc,
+      glCode: meta.glCode,
+      supplierCode: meta.supplierCode,
+    },
+  ];
+}
+
+function extractCashbookFromPayInfoDivs($) {
+  const cashbookRows = [];
+  const seenRowEls = new Set();
+
+  const processContainer = (containerEl) => {
+    if (!containerEl) return;
+
+    $(containerEl)
+      .find(".pay-info")
+      .each((_, rowEl) => {
+        if (seenRowEls.has(rowEl)) return;
+        seenRowEls.add(rowEl);
+
+        const cols = $(rowEl).children("div");
+        if (cols.length < 3) return;
+
+        const dateText = cols.eq(0).text().replace(/\s+/g, " ").trim();
+        const txText = cols.eq(1).text().replace(/\s+/g, " ").trim();
+        const amtText = cols.eq(2).text().replace(/\s+/g, " ").trim();
+
+        const txDate = parseFlexibleDate(dateText);
+        if (!txDate) return;
+        if (!txText || /^(opening|closing|total|balance)\b/i.test(txText)) return;
+
+        const amt = parseZAR(amtText);
+        if (amt === null || amt === 0) return;
+
+        const allocEl = cols.eq(3);
+        const allocText = allocEl.length ? allocEl.text() : "";
+        const allocHtml = allocEl.length ? allocEl.html() : "";
+        const parts = parseCashbookAllocationField(allocText, allocHtml, amt);
+
+        for (const part of parts) {
+          cashbookRows.push({
+            transaction_date: txDate,
+            transaction_text: txText,
+            amount: part.amount,
+            transaction_type: part.amount < 0 ? "Payment" : "Receipt",
+            allocation_raw: part.allocationRaw || "",
+            gl_code: part.glCode || "",
+            supplier_code: part.supplierCode || "",
+          });
+        }
+      });
+  };
+
+  // Primary WeConnectU Cashbook section
+  const primarySection = $("#payment-cashbook");
+  if (primarySection.length > 0) {
+    processContainer(primarySection[0]);
+  }
+
+  // Fallback for WeConnectU-style div.pay-info tables without #payment-cashbook wrapper
+  $(".pay-info").each((_, el) => {
+    if ($(el).closest("#payment-authorizations, #payment-cashbook").length > 0) return;
+    const cols = $(el).children("div");
+    if (cols.length < 4) return;
+    const c0 = cols.eq(0).text().trim().toLowerCase();
+    const c1 = cols.eq(1).text().trim().toLowerCase();
+    const c2 = cols.eq(2).text().trim().toLowerCase();
+    const c3 = cols.eq(3).text().trim().toLowerCase();
+    if (c0 === "date" && c2.includes("amount") && (c1.includes("transaction") || c3.includes("alloc"))) {
+      processContainer($(el).parent()[0]);
+    }
+  });
+
+  return cashbookRows;
+}
+
 export function detectHtmlAccessBlock(html) {
   const $ = cheerio.load(html || "");
   const title = $("title").text().toLowerCase();
   const bodyText = $("body").text().replace(/\s+/g, " ").trim();
   const hasPasswordInput = $('input[type="password"]').length > 0;
-  const hasTables = $("table tr").length > 3;
+  const hasTables = $("table tr").length > 3 || $("#payment-cashbook .pay-info").length > 3;
 
   if (hasPasswordInput || (title.includes("login") && !hasTables)) {
     return "The report link requires a WeConnectU login session. Open the link in your browser, save the loaded page as HTML or PDF, and upload it using the fallback uploader below.";
@@ -752,6 +1033,11 @@ export function detectHtmlAccessBlock(html) {
 
 export function parseHtmlReportDeterministic(html) {
   const $ = cheerio.load(html || "");
+  const cleanClone = cheerio.load(html || "");
+  cleanClone("script, style, noscript").remove();
+  const rawBodyText = cleanClone("body").text() || cleanClone.root().text();
+  const detectedPeriod = detectReportPeriod(rawBodyText);
+
   const allBudget = new Map();
   const allCashbook = [];
 
@@ -774,7 +1060,7 @@ export function parseHtmlReportDeterministic(html) {
       });
 
     if (matrix.length < 2) return;
-    const { budgetRows, cashbookRows } = parseTableRowsMatrix(matrix);
+    const { budgetRows, cashbookRows } = parseTableRowsMatrix(matrix, detectedPeriod);
     for (const row of budgetRows) {
       allBudget.set(row.gl_code, row);
     }
@@ -783,12 +1069,17 @@ export function parseHtmlReportDeterministic(html) {
     }
   });
 
-  const rawBodyText = $("body").text();
+  // Extract WeConnectU div-based #payment-cashbook rows
+  const divCashbookRows = extractCashbookFromPayInfoDivs($);
+  for (const row of divCashbookRows) {
+    allCashbook.push(row);
+  }
+
   const fullText = rawBodyText.replace(/\s+/g, " ").trim();
   return {
     budgetRows: [...allBudget.values()],
     cashbookRows: allCashbook,
-    detectedPeriod: detectReportPeriod(rawBodyText),
+    detectedPeriod,
     extractedText: fullText,
   };
 }
@@ -923,3 +1214,179 @@ Use exact numbers from the report without inventing rows.`;
     detectedPeriod: detectReportPeriod(parsed.report_period_month || periodHint),
   };
 }
+
+export async function resolveCashbookAllowedTypes(queryFn) {
+  let constraintValues = [];
+  let existingValues = [];
+
+  try {
+    const constraints = await queryFn(
+      `SELECT pg_get_constraintdef(c.oid) AS def
+       FROM pg_constraint c
+       JOIN pg_class t ON c.conrelid = t.oid
+       JOIN pg_namespace n ON t.relnamespace = n.oid
+       WHERE n.nspname = 'public'
+         AND t.relname = 'cashbook_allocations'
+         AND c.contype = 'c'`
+    );
+    for (const row of constraints) {
+      const def = String(row.def || "");
+      if (!/transaction_type/i.test(def)) continue;
+      for (const match of def.matchAll(/'([^']+)'/g)) {
+        const val = match[1];
+        if (val && !val.includes("%") && !constraintValues.includes(val)) {
+          constraintValues.push(val);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn("Could not inspect cashbook_allocations constraints:", err.message);
+  }
+
+  try {
+    const existing = await queryFn(
+      `SELECT DISTINCT transaction_type
+       FROM public.cashbook_allocations
+       WHERE transaction_type IS NOT NULL AND TRIM(transaction_type) <> ''
+       LIMIT 30`
+    );
+    existingValues = existing
+      .map((r) => String(r.transaction_type || "").trim())
+      .filter(Boolean);
+  } catch (err) {
+    console.warn("Could not inspect existing cashbook_allocations transaction_types:", err.message);
+  }
+
+  if (constraintValues.length > 0) {
+    return constraintValues;
+  }
+  return existingValues;
+}
+
+export function mapCashbookTransactionType(row, allowedValues = []) {
+  const amt = Number(row?.amount || 0);
+  const isNegative = amt < 0;
+  const fallbackDefault = isNegative ? "Payment" : "Receipt";
+  const rawType = String(row?.transaction_type || fallbackDefault).trim();
+
+  if (!Array.isArray(allowedValues) || allowedValues.length === 0) {
+    return rawType;
+  }
+
+  // Exact or case-insensitive match first (handles e.g. PAYMENT/RECEIPT vs Payment/Receipt)
+  const exact = allowedValues.find((v) => v === rawType);
+  if (exact) return exact;
+  const ciMatch = allowedValues.find((v) => v.toLowerCase() === rawType.toLowerCase());
+  if (ciMatch) return ciMatch;
+
+  const findMatch = (regex) => allowedValues.find((v) => regex.test(v));
+  const hasSupplier = Boolean(String(row?.supplier_code || "").trim());
+  const glCode = String(row?.gl_code || "").trim();
+  const hasGl = Boolean(glCode);
+  const isBankControl = /^9100\//i.test(glCode);
+
+  if (isNegative) {
+    const negExact = findMatch(/^(payment|debit|expense|outflow|withdrawal|pay|dr)$/i);
+    if (negExact) return negExact;
+    const negPartial = findMatch(/payment|debit|expense|outflow|withdrawal/i);
+    if (negPartial) return negPartial;
+  } else {
+    const posExact = findMatch(/^(receipt|credit|income|inflow|deposit|rec|cr)$/i);
+    if (posExact) return posExact;
+    const posPartial = findMatch(/receipt|credit|income|inflow|deposit/i);
+    if (posPartial) return posPartial;
+  }
+
+  if (hasSupplier) {
+    const supMatch = findMatch(/supplier|vendor|creditor/i);
+    if (supMatch) return supMatch;
+  }
+  if (isBankControl) {
+    const ctrlMatch = findMatch(/control|contra|transfer|bank/i);
+    if (ctrlMatch) return ctrlMatch;
+  }
+  if (hasGl) {
+    const glMatch = findMatch(/gl|ledger|direct|account/i);
+    if (glMatch) return glMatch;
+  }
+  if (!isNegative) {
+    const debtorMatch = findMatch(/debtor|customer|resident|levy/i);
+    if (debtorMatch) return debtorMatch;
+  }
+
+  return allowedValues[0];
+}
+
+export async function prepareUniqueCashbookRows(queryFn, rows = []) {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+
+  let uniqueConstraints = [];
+  try {
+    const idxRows = await queryFn(
+      `SELECT i.relname AS index_name,
+              string_agg(a.attname, ',' ORDER BY k.ord) AS columns_csv
+       FROM pg_index ix
+       JOIN pg_class t ON ix.indrelid = t.oid
+       JOIN pg_namespace n ON t.relnamespace = n.oid
+       JOIN pg_class i ON ix.indexrelid = i.oid
+       JOIN unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
+       JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
+       WHERE n.nspname = 'public'
+         AND t.relname = 'cashbook_allocations'
+         AND ix.indisunique = true
+         AND ix.indisprimary = false
+       GROUP BY i.relname`
+    );
+    uniqueConstraints = idxRows
+      .map((r) =>
+        String(r.columns_csv || "")
+          .split(",")
+          .map((c) => c.trim())
+          .filter(Boolean)
+      )
+      .filter((cols) => cols.length > 0);
+  } catch (err) {
+    console.warn("Could not inspect cashbook_allocations unique indexes:", err.message);
+  }
+
+  if (uniqueConstraints.length === 0) {
+    uniqueConstraints = [["transaction_date", "transaction_text", "amount"]];
+  }
+
+  const seenSets = uniqueConstraints.map(() => new Set());
+  const buildKey = (row, cols) =>
+    cols
+      .map((col) => {
+        const v = row[col];
+        if (col === "amount") return Number(v || 0).toFixed(2);
+        return String(v ?? "").trim().toLowerCase();
+      })
+      .join("\u0001");
+
+  return rows.map((rawRow) => {
+    const row = { ...rawRow };
+    for (let u = 0; u < uniqueConstraints.length; u++) {
+      const cols = uniqueConstraints[u];
+      const seen = seenSets[u];
+      let key = buildKey(row, cols);
+      if (seen.has(key) && cols.includes("transaction_text")) {
+        const allocHint =
+          String(row.gl_code || "").trim() ||
+          String(row.supplier_code || "").trim() ||
+          String(row.allocation_raw || "").split(":")[0].trim();
+        const baseText = row.transaction_text;
+        let attempt = 0;
+        while (seen.has(key)) {
+          attempt++;
+          const tag = allocHint && attempt === 1 ? allocHint : `${allocHint ? `${allocHint} ` : ""}#${attempt + 1}`;
+          row.transaction_text = `${baseText} (${tag})`;
+          key = buildKey(row, cols);
+        }
+      }
+      seen.add(key);
+    }
+    return row;
+  });
+}
+
+
