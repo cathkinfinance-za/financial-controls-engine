@@ -119,9 +119,13 @@ app.use((err, req, res, next) => {
   res.status(500).send("Internal Server Error");
 });
 
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(
-    `Cathkin Estates Financial Controls Engine running on http://0.0.0.0:${PORT} (${hasDatabase() ? "Neon HTTPS DB mode" : "In-memory fallback mode"})`
-  );
-  ensureDecToNovReconciled();
-});
+if (!process.env.VERCEL) {
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(
+      `Cathkin Estates Financial Controls Engine running on http://0.0.0.0:${PORT} (${hasDatabase() ? "Neon HTTPS DB mode" : "In-memory fallback mode"})`
+    );
+    ensureDecToNovReconciled();
+  });
+}
+
+export default app;
